@@ -19,6 +19,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -33,6 +34,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.lifecycle.lifecycleScope
@@ -188,10 +190,37 @@ class MainActivity : ComponentActivity() {
                 var currentScreen by remember { mutableStateOf(AppScreen.RECORD) }
                 var libraryStatus by remember { mutableStateOf<String?>(null) }
                 var modelStatus by remember { mutableStateOf<String?>(null) }
+                var denoiserStatus by remember { mutableStateOf<String?>(null) }
                 var geminiNanoStatus by remember { mutableStateOf<String?>(null) }
+                androidx.compose.runtime.LaunchedEffect(libraryStatus) {
+                    if (libraryStatus != null) {
+                        kotlinx.coroutines.delay(5_000L)
+                        libraryStatus = null
+                    }
+                }
+                androidx.compose.runtime.LaunchedEffect(modelStatus) {
+                    val cur = modelStatus
+                    if (cur != null && !cur.startsWith("Downloading") && !cur.startsWith("Extracting")) {
+                        kotlinx.coroutines.delay(5_000L)
+                        modelStatus = null
+                    }
+                }
+                androidx.compose.runtime.LaunchedEffect(denoiserStatus) {
+                    val cur = denoiserStatus
+                    if (cur != null && !cur.startsWith("Downloading") && !cur.startsWith("Extracting")) {
+                        kotlinx.coroutines.delay(5_000L)
+                        denoiserStatus = null
+                    }
+                }
+                androidx.compose.runtime.LaunchedEffect(geminiNanoStatus) {
+                    if (geminiNanoStatus != null) {
+                        kotlinx.coroutines.delay(5_000L)
+                        geminiNanoStatus = null
+                    }
+                }
                 var modelVersion by remember { mutableStateOf(0) }
                 var attachmentTarget by remember { mutableStateOf<RecordingEntity?>(null) }
-                var attachmentKind by remember { mutableStateOf("chapters") }
+                var attachmentKind by remember { mutableStateOf("transcript") }
 
                 val recordingState by RecordingService.state.collectAsState()
                 val playbackState by abPlayer.state.collectAsState()
@@ -273,7 +302,7 @@ class MainActivity : ComponentActivity() {
                                     selected = currentScreen == screen,
                                     onClick = { currentScreen = screen },
                                     label = { Text(screen.label) },
-                                    icon = { Text(screen.label.take(1)) },
+                                    icon = { NavTabIcon(screen = screen) },
                                     colors = navColors,
                                 )
                             }
@@ -312,9 +341,27 @@ class MainActivity : ComponentActivity() {
                                 defaultServerId = settings.defaultServerId,
                                 statusMessage = libraryStatus,
                                 playbackState = playbackState,
-                                onTogglePlay = { item -> abPlayer.togglePlay(item) },
+                                onTogglePlay = { item, mode -> abPlayer.togglePlay(item, mode) },
                                 onSwitchAudioMode = { item, mode -> abPlayer.switchMode(item, mode) },
                                 onSeekTo = { ms -> abPlayer.seekTo(ms) },
+                                onDismissPlayback = { abPlayer.release() },
+                                onRename = { item, newTitle ->
+                                    scope.launch(Dispatchers.IO) {
+                                        db.recordingDao().upsert(item.copy(title = newTitle))
+                                    }
+                                    libraryStatus = "Renamed to $newTitle"
+                                },
+                                onApplyAiDrafts = { item, newTitle, newDesc ->
+                                    scope.launch(Dispatchers.IO) {
+                                        db.recordingDao().upsert(
+                                            item.copy(
+                                                title = newTitle?.takeIf { it.isNotBlank() } ?: item.title,
+                                                description = newDesc?.takeIf { it.isNotBlank() } ?: item.description,
+                                            ),
+                                        )
+                                    }
+                                    libraryStatus = "Applied AI draft to ${item.stem}"
+                                },
                                 onDelete = { item ->
                                     abPlayer.stopIfPlaying(item.id)
                                     scope.launch(Dispatchers.IO) {
@@ -322,7 +369,6 @@ class MainActivity : ComponentActivity() {
                                             item.rawWavPath,
                                             item.processedPath,
                                             item.transcriptPath,
-                                            item.chaptersPath,
                                         ).forEach { File(it).delete() }
                                         db.recordingDao().delete(item)
                                     }
@@ -342,6 +388,9 @@ class MainActivity : ComponentActivity() {
                                             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                         }
                                         startActivity(Intent.createChooser(shareIntent, "Share recording"))
+                                        scope.launch(Dispatchers.IO) {
+                                            db.recordingDao().upsert(item.copy(exportedAtMs = System.currentTimeMillis()))
+                                        }
                                     }
                                 },
                                 onProcess = { item ->
@@ -418,8 +467,13 @@ class MainActivity : ComponentActivity() {
                                                 when (info?.state) {
                                                     WorkInfo.State.SUCCEEDED -> {
                                                         val outPath = info.outputData.getString(TranscriptionWorker.KEY_TRANSCRIPT_PATH)
+                                                        val aiNote = info.outputData.getString(TranscriptionWorker.KEY_AI_NOTE)?.takeIf { it.isNotBlank() }
                                                         val name = outPath?.let { File(it).name } ?: "transcript"
-                                                        libraryStatus = "Transcript saved: $name"
+                                                        libraryStatus = if (aiNote != null) {
+                                                            "Transcript saved: $name ($aiNote)"
+                                                        } else {
+                                                            "Transcript saved: $name"
+                                                        }
                                                     }
                                                     WorkInfo.State.FAILED -> {
                                                         val err = info.outputData.getString(TranscriptionWorker.KEY_ERROR)
@@ -430,11 +484,6 @@ class MainActivity : ComponentActivity() {
                                             }
                                         libraryStatus = "Transcription queued for ${item.stem}"
                                     }
-                                },
-                                onAttachChapters = { item ->
-                                    attachmentTarget = item
-                                    attachmentKind = "chapters"
-                                    openDocLauncher.launch(arrayOf("application/json", "text/plain"))
                                 },
                                 onAttachTranscript = { item ->
                                     attachmentTarget = item
@@ -477,7 +526,6 @@ class MainActivity : ComponentActivity() {
                                             episode = form.episode,
                                             author = item.author,
                                             coverImage = item.coverPath?.let(::File),
-                                            chaptersJson = item.chaptersPath?.let(::File),
                                             transcriptFile = item.transcriptPath?.let(::File),
                                             publishImmediately = !form.saveAsDraft,
                                         )
@@ -642,18 +690,18 @@ class MainActivity : ComponentActivity() {
                                     },
                                     onDownloadDenoiserModel = { url ->
                                         scope.launch {
-                                            modelStatus = "Downloading DeepFilterNet3..."
+                                            denoiserStatus = "Downloading DeepFilterNet3..."
                                             val archive = File(dfnManager.modelDir(), "DeepFilterNet3_onnx.tar.gz")
                                             val dlRes = modelManager.downloadAsset(url, archive)
                                             if (dlRes.isFailure) {
-                                                modelStatus = "Download failed: ${dlRes.exceptionOrNull()?.message}"
+                                                denoiserStatus = "Download failed: ${dlRes.exceptionOrNull()?.message}"
                                                 return@launch
                                             }
-                                            modelStatus = "Extracting DeepFilterNet3..."
+                                            denoiserStatus = "Extracting DeepFilterNet3..."
                                             val exRes = withContext(Dispatchers.IO) {
                                                 dfnManager.extractModelArchive(archive)
                                             }
-                                            modelStatus = exRes.fold(
+                                            denoiserStatus = exRes.fold(
                                                 onSuccess = {
                                                     "DeepFilterNet3 ready (${dfnManager.installedSizeBytes() / (1024 * 1024)} MB)"
                                                 },
@@ -662,16 +710,35 @@ class MainActivity : ComponentActivity() {
                                             modelVersion++
                                         }
                                     },
+                                    onCheckDenoiserModel = {
+                                        val ok = dfnManager.isInstalled()
+                                        denoiserStatus = if (ok) {
+                                            "DeepFilterNet3 verified OK (${dfnManager.installedSizeBytes() / (1024 * 1024)} MB)"
+                                        } else {
+                                            "DeepFilterNet3 incomplete — delete and re-download"
+                                        }
+                                        modelVersion++
+                                    },
                                     onDeleteDenoiserModel = {
                                         dfnManager.deleteModel()
-                                        modelStatus = "DeepFilterNet3 deleted"
+                                        denoiserStatus = "DeepFilterNet3 deleted"
                                         modelVersion++
                                     },
                                     onDownloadTranscriptionModel = { url ->
                                         scope.launch {
                                             modelStatus = "Downloading ${activePreset.label}..."
                                             val archive = File(activeWhisperManager.modelDir(), "whisper-bundle.tar.bz2")
-                                            val downloadRes = activeWhisperManager.downloadAsset(url, archive)
+                                            val downloadRes = activeWhisperManager.downloadAsset(
+                                                urlString = url,
+                                                targetFile = archive,
+                                                onProgress = { read, total ->
+                                                    val mbRead = read / (1024 * 1024)
+                                                    val mbTotal = if (total > 0) " / ${total / (1024 * 1024)} MB" else " MB"
+                                                    runOnUiThread {
+                                                        modelStatus = "Downloading ${activePreset.label}: $mbRead$mbTotal"
+                                                    }
+                                                },
+                                            )
                                             if (downloadRes.isFailure) {
                                                 modelStatus = "Download failed: ${downloadRes.exceptionOrNull()?.message}"
                                                 return@launch
@@ -689,11 +756,21 @@ class MainActivity : ComponentActivity() {
                                             modelVersion++
                                         }
                                     },
+                                    onCheckTranscriptionModel = {
+                                        val ok = activeWhisperManager.isInstalled()
+                                        modelStatus = if (ok) {
+                                            "${activePreset.label} verified OK (${activeWhisperManager.installedSizeBytes() / (1024 * 1024)} MB)"
+                                        } else {
+                                            "${activePreset.label} incomplete — delete and re-download"
+                                        }
+                                        modelVersion++
+                                    },
                                     onDeleteTranscriptionModel = {
                                         activeWhisperManager.deleteModel()
                                         modelStatus = "${activePreset.label} deleted"
                                         modelVersion++
                                     },
+                                    denoiserStatusMessage = denoiserStatus,
                                     geminiNanoStatusMessage = geminiNanoStatus,
                                     onPrepareGeminiNano = {
                                         scope.launch {
@@ -757,27 +834,17 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            val ext = if (kind == "chapters") "json" else "vtt"
-            val temp = File(cacheDir, "import_${System.currentTimeMillis()}.$ext")
+            val temp = File(cacheDir, "import_${System.currentTimeMillis()}.vtt")
             try {
                 contentResolver.openInputStream(uri)?.use { input ->
                     temp.outputStream().use { out -> input.copyTo(out) }
                 } ?: return@withContext "Unable to open selected file"
-                val result = if (kind == "chapters") {
-                    MetadataAttachmentValidator.importChaptersFile(temp, metaDir, target.stem)
-                } else {
-                    MetadataAttachmentValidator.importTranscriptFile(temp, metaDir, target.stem)
-                }
+                val result = MetadataAttachmentValidator.importTranscriptFile(temp, metaDir, target.stem)
                 when (result) {
                     is AttachmentValidationResult.Valid -> {
-                        val updated = if (kind == "chapters") {
-                            target.copy(chaptersPath = result.file.absolutePath)
-                        } else {
-                            target.copy(transcriptPath = result.file.absolutePath)
-                        }
+                        val updated = target.copy(transcriptPath = result.file.absolutePath)
                         val safUri = settingsPrefs.settings.first().exportFolderUri
-                        val subfolder = if (kind == "chapters") AppStorage.SUB_METADATA else AppStorage.SUB_TRANSCRIPTS
-                        AppStorage.syncExport(this@MainActivity, result.file, subfolder, safUri)
+                        AppStorage.syncExport(this@MainActivity, result.file, AppStorage.SUB_TRANSCRIPTS, safUri)
                         db.recordingDao().upsert(updated)
                         "Attached ${result.file.name}"
                     }
@@ -787,4 +854,64 @@ class MainActivity : ComponentActivity() {
                 temp.delete()
             }
         }
+}
+
+@androidx.compose.runtime.Composable
+private fun NavTabIcon(screen: AppScreen) {
+    val tint = androidx.compose.material3.LocalContentColor.current
+    androidx.compose.foundation.Canvas(modifier = Modifier.size(22.dp)) {
+        val w = size.width
+        val h = size.height
+        val stroke = w * 0.085f
+        when (screen) {
+            AppScreen.RECORD -> {
+                // Microphone capsule + stand
+                drawRoundRect(
+                    color = tint,
+                    topLeft = androidx.compose.ui.geometry.Offset(w * 0.34f, h * 0.1f),
+                    size = androidx.compose.ui.geometry.Size(w * 0.32f, h * 0.46f),
+                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(w * 0.16f, w * 0.16f),
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = stroke),
+                )
+                drawArc(
+                    color = tint,
+                    startAngle = 0f,
+                    sweepAngle = 180f,
+                    useCenter = false,
+                    topLeft = androidx.compose.ui.geometry.Offset(w * 0.2f, h * 0.28f),
+                    size = androidx.compose.ui.geometry.Size(w * 0.6f, h * 0.42f),
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = stroke, cap = androidx.compose.ui.graphics.StrokeCap.Round),
+                )
+                drawLine(color = tint, start = androidx.compose.ui.geometry.Offset(w * 0.5f, h * 0.7f), end = androidx.compose.ui.geometry.Offset(w * 0.5f, h * 0.9f), strokeWidth = stroke, cap = androidx.compose.ui.graphics.StrokeCap.Round)
+                drawLine(color = tint, start = androidx.compose.ui.geometry.Offset(w * 0.32f, h * 0.9f), end = androidx.compose.ui.geometry.Offset(w * 0.68f, h * 0.9f), strokeWidth = stroke, cap = androidx.compose.ui.graphics.StrokeCap.Round)
+            }
+            AppScreen.LIBRARY -> {
+                // Three horizontal list lines with bullets
+                listOf(0.24f, 0.5f, 0.76f).forEach { y ->
+                    drawCircle(color = tint, radius = w * 0.06f, center = androidx.compose.ui.geometry.Offset(w * 0.18f, h * y))
+                    drawLine(
+                        color = tint,
+                        start = androidx.compose.ui.geometry.Offset(w * 0.34f, h * y),
+                        end = androidx.compose.ui.geometry.Offset(w * 0.86f, h * y),
+                        strokeWidth = stroke,
+                        cap = androidx.compose.ui.graphics.StrokeCap.Round,
+                    )
+                }
+            }
+            AppScreen.SETTINGS -> {
+                // Gear ring + teeth + center hole
+                val center = androidx.compose.ui.geometry.Offset(w * 0.5f, h * 0.5f)
+                drawCircle(color = tint, radius = w * 0.26f, center = center, style = androidx.compose.ui.graphics.drawscope.Stroke(width = stroke))
+                drawCircle(color = tint, radius = w * 0.09f, center = center, style = androidx.compose.ui.graphics.drawscope.Stroke(width = stroke))
+                for (i in 0 until 8) {
+                    val angle = i * (Math.PI / 4.0)
+                    val sx = center.x + (kotlin.math.cos(angle) * w * 0.29f).toFloat()
+                    val sy = center.y + (kotlin.math.sin(angle) * h * 0.29f).toFloat()
+                    val ex = center.x + (kotlin.math.cos(angle) * w * 0.43f).toFloat()
+                    val ey = center.y + (kotlin.math.sin(angle) * h * 0.43f).toFloat()
+                    drawLine(color = tint, start = androidx.compose.ui.geometry.Offset(sx, sy), end = androidx.compose.ui.geometry.Offset(ex, ey), strokeWidth = stroke * 1.2f, cap = androidx.compose.ui.graphics.StrokeCap.Round)
+                }
+            }
+        }
+    }
 }

@@ -36,24 +36,35 @@ class AudioAbPlayer(private val scope: CoroutineScope) {
     private val _state = MutableStateFlow(PlaybackState())
     val state: StateFlow<PlaybackState> = _state.asStateFlow()
 
-    fun togglePlay(recording: RecordingEntity) {
+    fun togglePlay(recording: RecordingEntity, preferredMode: AudioMode? = null) {
         val current = _state.value
-        if (current.recordingId == recording.id && mediaPlayer != null) {
+        val desiredMode = when {
+            preferredMode == AudioMode.PROCESSED && recording.processedPath != null -> AudioMode.PROCESSED
+            preferredMode == AudioMode.RAW -> AudioMode.RAW
+            current.recordingId == recording.id -> current.mode
+            else -> AudioMode.RAW
+        }
+        if (current.recordingId == recording.id && mediaPlayer != null && current.mode == desiredMode) {
             val mp = mediaPlayer ?: return
             if (mp.isPlaying) {
                 mp.pause()
                 stopTicker()
                 _state.update { it.copy(isPlaying = false, positionMs = mp.currentPosition) }
             } else {
+                val dur = _state.value.durationMs
+                if (dur > 0 && runCatching { mp.currentPosition >= dur - 50 }.getOrDefault(false)) {
+                    runCatching { mp.seekTo(0) }
+                }
                 mp.start()
-                _state.update { it.copy(isPlaying = true) }
+                val startPos = runCatching { mp.currentPosition }.getOrDefault(0)
+                _state.update { it.copy(isPlaying = true, positionMs = startPos) }
                 startTicker()
             }
             return
         }
 
-        val mode = if (current.recordingId == recording.id) current.mode else AudioMode.RAW
-        loadAndStart(recording, mode, seekMs = 0, autoPlay = true)
+        val seekMs = if (current.recordingId == recording.id) current.positionMs else 0
+        loadAndStart(recording, desiredMode, seekMs = seekMs, autoPlay = true)
     }
 
     fun switchMode(recording: RecordingEntity, newMode: AudioMode) {
@@ -117,6 +128,7 @@ class AudioAbPlayer(private val scope: CoroutineScope) {
             if (clampedSeek > 0) mp.seekTo(clampedSeek)
             mp.setOnCompletionListener {
                 stopTicker()
+                runCatching { mp.seekTo(0) }
                 _state.update { it.copy(isPlaying = false, positionMs = 0) }
             }
             if (autoPlay) mp.start()

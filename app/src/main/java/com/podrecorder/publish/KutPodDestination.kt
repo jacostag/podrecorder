@@ -46,9 +46,6 @@ class KutPodDestination(
             request.coverImage?.takeIf { it.exists() }?.let { cover ->
                 addFormDataPart("cover", cover.name, cover.asRequestBody(guessImageMime(cover).toMediaType()))
             }
-            request.chaptersJson?.takeIf { it.exists() }?.let { chapters ->
-                addFormDataPart("chapters", chapters.name, chapters.asRequestBody("application/json".toMediaType()))
-            }
             request.transcriptFile?.takeIf { it.exists() }?.let { transcript ->
                 val mime = if (transcript.extension.lowercase() == "vtt") "text/vtt" else "application/x-subrip"
                 addFormDataPart("transcript", transcript.name, transcript.asRequestBody(mime.toMediaType()))

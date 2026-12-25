@@ -14,8 +14,27 @@ import kotlinx.coroutines.guava.await
 
 data class PostProcessResult(
     val segments: List<TranscriptSegment>,
+    val titleDraft: String? = null,
     val summaryDraft: String? = null,
+    val diagnostic: String? = null,
 )
+
+/** Derives a concise suggested title (up to ~8 words / 60 chars) from a summary or transcript. */
+fun deriveTitleDraft(summary: String?, segments: List<TranscriptSegment> = emptyList()): String? {
+    val source = summary?.takeIf { it.isNotBlank() }
+        ?: segments.firstOrNull { it.text.isNotBlank() }?.text
+        ?: return null
+    val firstLine = source
+        .lineSequence()
+        .map { it.trim().trimStart('-', '*', '•', ' ', '1', '2', '3', '.', ')') }
+        .firstOrNull { it.isNotBlank() }
+        ?: return null
+    val sentence = firstLine.substringBefore('.').substringBefore('!').substringBefore('?').trim()
+    val words = sentence.split(Regex("\\s+")).filter { it.isNotBlank() }
+    if (words.isEmpty()) return null
+    val candidate = words.take(8).joinToString(" ")
+    return if (candidate.length <= 60) candidate else candidate.take(57).trimEnd() + "..."
+}
 
 /** Optional on-device post-pass for punctuation/casing cleanup and episode summary drafting. */
 interface AiCorePostProcessor {
@@ -63,7 +82,11 @@ class GuardedAiCorePostProcessor(
         } else {
             null
         }
-        return PostProcessResult(segments = cleaned, summaryDraft = summary)
+        return PostProcessResult(
+            segments = cleaned,
+            titleDraft = deriveTitleDraft(summary, cleaned),
+            summaryDraft = summary,
+        )
     }
 
     companion object {
@@ -131,8 +154,9 @@ class MlKitAiCorePostProcessor(
                 client.close()
             }
         }.getOrElse { e ->
-            onStatus("Proofreading error: ${e.message}")
-            "Proofreading: error (${e.message})"
+            val detail = formatError(e)
+            onStatus("Proofreading error: $detail")
+            "Proofreading: error ($detail)"
         }
 
         val sumReady = runCatching {
@@ -148,8 +172,9 @@ class MlKitAiCorePostProcessor(
                 client.close()
             }
         }.getOrElse { e ->
-            onStatus("Summarization error: ${e.message}")
-            "Summarization: error (${e.message})"
+            val detail = formatError(e)
+            onStatus("Summarization error: $detail")
+            "Summarization: error ($detail)"
         }
 
         return "$proofReady • $sumReady"
@@ -158,14 +183,17 @@ class MlKitAiCorePostProcessor(
     override suspend fun process(segments: List<TranscriptSegment>): PostProcessResult {
         if (segments.isEmpty()) return PostProcessResult(segments = segments, summaryDraft = null)
 
+        val notes = mutableListOf<String>()
         val cleaned = runCatching {
             val client = Proofreading.getClient(buildProofreaderOptions())
             try {
+                val status = client.checkFeatureStatus().await()
                 val ready = awaitReady(
-                    status = client.checkFeatureStatus().await(),
+                    status = status,
                     download = { cb -> client.downloadFeature(cb).await() },
                 )
                 if (!ready) {
+                    notes += "Proofreading unavailable (${statusLabel(status)})"
                     segments
                 } else {
                     runCatching { client.prepareInferenceEngine().await() }
@@ -180,29 +208,56 @@ class MlKitAiCorePostProcessor(
             } finally {
                 client.close()
             }
-        }.getOrDefault(segments)
+        }.getOrElse { e ->
+            notes += "Proofreading error (${formatError(e)})"
+            segments
+        }
 
         val summary = runCatching {
             val client = Summarization.getClient(buildSummarizerOptions())
             try {
+                val status = client.checkFeatureStatus().await()
                 val ready = awaitReady(
-                    status = client.checkFeatureStatus().await(),
+                    status = status,
                     download = { cb -> client.downloadFeature(cb).await() },
                 )
                 if (!ready) {
+                    notes += "Summarization unavailable (${statusLabel(status)})"
                     null
                 } else {
                     runCatching { client.prepareInferenceEngine().await() }
-                    val fullText = cleaned.joinToString(" ") { it.text }
-                    val req = SummarizationRequest.builder(fullText).build()
-                    client.runInference(req).await().summary.trim().ifEmpty { null }
+                    val fullText = cleaned.joinToString(" ") { it.text }.trim()
+                    if (fullText.isBlank()) {
+                        notes += "Summarization skipped (empty transcript)"
+                        null
+                    } else {
+                        val req = SummarizationRequest.builder(fullText).build()
+                        val text = client.runInference(req).await().summary.trim().ifEmpty { null }
+                        if (text == null) notes += "Summarization returned empty text"
+                        text
+                    }
                 }
             } finally {
                 client.close()
             }
-        }.getOrNull()
+        }.getOrElse { e ->
+            notes += "Summarization error (${formatError(e)})"
+            null
+        }
 
-        return PostProcessResult(segments = cleaned, summaryDraft = summary)
+        return PostProcessResult(
+            segments = cleaned,
+            titleDraft = deriveTitleDraft(summary, cleaned),
+            summaryDraft = summary,
+            diagnostic = notes.takeIf { it.isNotEmpty() }?.joinToString(" • "),
+        )
+    }
+
+    private fun statusLabel(status: Int): String = when (status) {
+        FeatureStatus.AVAILABLE -> "available"
+        FeatureStatus.DOWNLOADABLE -> "downloadable"
+        FeatureStatus.DOWNLOADING -> "downloading"
+        else -> "unavailable"
     }
 
     private suspend fun ensureReady(
@@ -251,15 +306,30 @@ class MlKitAiCorePostProcessor(
             }
 
             override fun onDownloadFailed(e: GenAiException) {
-                onStatus("$label download failed (code ${e.errorCode}): ${e.message}")
+                onStatus("$label download failed (${formatError(e)})")
             }
         }
         return runCatching {
             download(callback)
             true
         }.getOrElse { e ->
-            onStatus("$label download failed: ${e.message}")
+            onStatus("$label download failed: ${formatError(e)}")
             false
+        }
+    }
+
+    private fun formatError(e: Throwable): String {
+        val cause = e.cause
+        val causeDetail = cause?.let { c ->
+            c.message?.takeIf { it.isNotBlank() }?.let { "${c::class.java.simpleName}: $it" }
+                ?: c::class.java.simpleName
+        }
+        return if (e is GenAiException) {
+            val msg = e.message?.takeIf { it.isNotBlank() } ?: causeDetail
+            if (msg != null) "code ${e.errorCode}: $msg" else "code ${e.errorCode}"
+        } else {
+            val msg = e.message?.takeIf { it.isNotBlank() } ?: causeDetail ?: "no message"
+            "${e::class.java.simpleName}: $msg"
         }
     }
 

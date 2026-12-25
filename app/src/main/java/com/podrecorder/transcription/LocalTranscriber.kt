@@ -55,6 +55,12 @@ enum class WhisperModelPreset(
         approxSizeMb = 145,
         downloadUrl = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-whisper-base.tar.bz2",
     ),
+    SMALL_INT8(
+        id = "whisper-small-int8",
+        label = "Whisper Small (int8, multilingual/ES)",
+        approxSizeMb = 244,
+        downloadUrl = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-whisper-small.tar.bz2",
+    ),
     ;
 
     companion object {
@@ -165,25 +171,47 @@ class WhisperModelManager(
         targetFile.parentFile?.mkdirs()
         val tempFile = File(targetFile.parentFile, ".tmp_${targetFile.name}")
         runCatching {
-            val conn = (URL(urlString).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 15_000
-                readTimeout = 30_000
-                requestMethod = "GET"
+            var currentUrl = urlString
+            var conn: HttpURLConnection? = null
+            var redirects = 0
+            while (true) {
+                val c = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 20_000
+                    readTimeout = 120_000
+                    instanceFollowRedirects = true
+                    requestMethod = "GET"
+                    setRequestProperty("User-Agent", "PodRecorder/0.1")
+                }
+                val code = c.responseCode
+                if (code in listOf(301, 302, 303, 307, 308)) {
+                    val location = c.getHeaderField("Location")
+                    c.disconnect()
+                    check(!location.isNullOrBlank() && redirects < 5) { "Redirect failed (HTTP $code)" }
+                    currentUrl = URL(URL(currentUrl), location).toString()
+                    redirects++
+                    continue
+                }
+                conn = c
+                break
             }
             try {
                 check(conn.responseCode in 200..299) { "HTTP ${conn.responseCode} downloading model" }
                 val total = conn.contentLengthLong
                 var readTotal = 0L
+                var lastReported = 0L
                 conn.inputStream.use { input ->
                     tempFile.outputStream().use { out ->
-                        val buf = ByteArray(16 * 1024)
+                        val buf = ByteArray(32 * 1024)
                         while (true) {
                             if (isCancelled()) error("Download cancelled")
                             val n = input.read(buf)
                             if (n <= 0) break
                             out.write(buf, 0, n)
                             readTotal += n
-                            onProgress(readTotal, total)
+                            if (readTotal - lastReported >= 512 * 1024L || (total > 0 && readTotal == total)) {
+                                lastReported = readTotal
+                                onProgress(readTotal, total)
+                            }
                         }
                     }
                 }

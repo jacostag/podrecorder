@@ -1,22 +1,26 @@
 package com.podrecorder.ui
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.AssistChip
-import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -26,7 +30,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -35,18 +38,30 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import com.podrecorder.ui.theme.GoszColors
 import java.util.Locale
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.podrecorder.data.RecordingEntity
 import com.podrecorder.data.ServerConfig
@@ -72,14 +87,16 @@ fun LibraryScreen(
     defaultServerId: String?,
     statusMessage: String?,
     playbackState: PlaybackState,
-    onTogglePlay: (RecordingEntity) -> Unit,
+    onTogglePlay: (RecordingEntity, AudioMode) -> Unit,
     onSwitchAudioMode: (RecordingEntity, AudioMode) -> Unit,
     onSeekTo: (Int) -> Unit,
+    onDismissPlayback: () -> Unit = {},
+    onRename: (RecordingEntity, String) -> Unit,
+    onApplyAiDrafts: (RecordingEntity, String?, String?) -> Unit = { _, _, _ -> },
     onDelete: (RecordingEntity) -> Unit,
     onShare: (RecordingEntity) -> Unit,
     onProcess: (RecordingEntity) -> Unit,
     onTranscribe: (RecordingEntity) -> Unit,
-    onAttachChapters: (RecordingEntity) -> Unit,
     onAttachTranscript: (RecordingEntity) -> Unit,
     onAttachCover: (RecordingEntity) -> Unit,
     onClearTranscript: (RecordingEntity) -> Unit,
@@ -88,10 +105,19 @@ fun LibraryScreen(
 ) {
     var pendingDelete by remember { mutableStateOf<RecordingEntity?>(null) }
     var pendingUpload by remember { mutableStateOf<RecordingEntity?>(null) }
+    var pendingRename by remember { mutableStateOf<RecordingEntity?>(null) }
+    var pendingDrafts by remember { mutableStateOf<RecordingEntity?>(null) }
+    val preferredModes = remember { mutableStateMapOf<Long, AudioMode>() }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+            ) {
+                if (playbackState.recordingId != null) onDismissPlayback()
+            }
             .padding(16.dp),
     ) {
         Text("Library", style = MaterialTheme.typography.headlineSmall, color = GoszColors.HeritageBlue)
@@ -117,16 +143,27 @@ fun LibraryScreen(
                 items(recordings, key = { it.id }) { item ->
                     var menuExpanded by remember(item.id) { mutableStateOf(false) }
                     val isActive = playbackState.recordingId == item.id
-                    val activeMode = if (isActive) playbackState.mode else AudioMode.RAW
-                    val chipColors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = GoszColors.HeritageBlue.copy(alpha = 0.22f),
-                        selectedLabelColor = GoszColors.HeritageBlue,
-                    )
+                    val isPlaying = isActive && playbackState.isPlaying
+                    val hasProcessed = item.processedPath != null
+                    val selectedMode = when {
+                        !hasProcessed -> AudioMode.RAW
+                        isActive -> playbackState.mode
+                        else -> preferredModes[item.id] ?: AudioMode.RAW
+                    }
                     val blueOutline = BorderStroke(1.dp, GoszColors.HeritageBlue.copy(alpha = 0.7f))
                     val blueButtonColors = ButtonDefaults.outlinedButtonColors(contentColor = GoszColors.HeritageBlue)
 
                     Card(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                            ) {
+                                if (!isActive && playbackState.recordingId != null) {
+                                    onDismissPlayback()
+                                }
+                            },
                         colors = CardDefaults.cardColors(containerColor = GoszColors.CardGraphite),
                         border = BorderStroke(
                             1.dp,
@@ -164,6 +201,13 @@ fun LibraryScreen(
                                         onDismissRequest = { menuExpanded = false },
                                     ) {
                                         DropdownMenuItem(
+                                            text = { Text("Rename") },
+                                            onClick = {
+                                                menuExpanded = false
+                                                pendingRename = item
+                                            },
+                                        )
+                                        DropdownMenuItem(
                                             text = { Text("Transcribe") },
                                             onClick = {
                                                 menuExpanded = false
@@ -171,20 +215,13 @@ fun LibraryScreen(
                                             },
                                         )
                                         DropdownMenuItem(
-                                            text = { Text("Upload") },
+                                            text = { Text("AI Drafts") },
                                             onClick = {
                                                 menuExpanded = false
-                                                pendingUpload = item
+                                                pendingDrafts = item
                                             },
                                         )
                                         HorizontalDivider()
-                                        DropdownMenuItem(
-                                            text = { Text("Chapters JSON") },
-                                            onClick = {
-                                                menuExpanded = false
-                                                onAttachChapters(item)
-                                            },
-                                        )
                                         DropdownMenuItem(
                                             text = { Text("Attach SRT/VTT") },
                                             onClick = {
@@ -202,6 +239,7 @@ fun LibraryScreen(
                                         HorizontalDivider()
                                         DropdownMenuItem(
                                             text = { Text("Delete", color = GoszColors.OnAirCrimson) },
+                                            leadingIcon = { MenuTrashIcon(tint = GoszColors.OnAirCrimson) },
                                             onClick = {
                                                 menuExpanded = false
                                                 pendingDelete = item
@@ -210,58 +248,104 @@ fun LibraryScreen(
                                     }
                                 }
                             }
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                modifier = Modifier.padding(vertical = 6.dp),
-                            ) {
-                                AssistChip(onClick = {}, label = { Text("RAW") })
-                                if (item.processedPath != null) {
-                                    AssistChip(
-                                        onClick = {},
-                                        label = { Text("ENHANCED") },
-                                        colors = AssistChipDefaults.assistChipColors(
-                                            labelColor = GoszColors.AcidLime,
-                                        ),
-                                    )
-                                }
-                                if (item.transcriptPath != null) {
-                                    AssistChip(
-                                        onClick = {},
-                                        label = { Text("TRANSCRIBED") },
-                                        colors = AssistChipDefaults.assistChipColors(
-                                            labelColor = GoszColors.HeritageBlue,
-                                        ),
-                                    )
-                                }
-                                if (item.uploadStatus != "NONE") {
-                                    AssistChip(onClick = {}, label = { Text(item.uploadStatus) })
+                            val hasTags = hasProcessed || item.transcriptPath != null ||
+                                item.exportedAtMs != null || item.uploadStatus != "NONE"
+                            if (hasTags) {
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    modifier = Modifier.padding(top = 6.dp, bottom = 4.dp),
+                                ) {
+                                    if (hasProcessed) {
+                                        StatusTag("Processed", GoszColors.AcidLime)
+                                    }
+                                    if (item.transcriptPath != null) {
+                                        StatusTag("Transcribed", GoszColors.ElectricViolet)
+                                    }
+                                    if (item.exportedAtMs != null) {
+                                        StatusTag("Exported", GoszColors.CloudWhite)
+                                    }
+                                    if (item.uploadStatus != "NONE") {
+                                        StatusTag(item.uploadStatus, GoszColors.CoolAsh)
+                                    }
                                 }
                             }
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 6.dp),
                             ) {
-                                OutlinedButton(
-                                    onClick = { onTogglePlay(item) },
-                                    border = blueOutline,
-                                    colors = blueButtonColors,
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
-                                    Text(if (isActive && playbackState.isPlaying) "Pause" else "Play")
+                                    IconButton(
+                                        onClick = { onTogglePlay(item, selectedMode) },
+                                        modifier = Modifier
+                                            .size(40.dp)
+                                            .semantics { contentDescription = if (isPlaying) "Pause" else "Play" },
+                                    ) {
+                                        PlayPauseIcon(
+                                            isPlaying = isPlaying,
+                                            tint = GoszColors.HeritageBlue,
+                                        )
+                                    }
+                                    if (isActive && playbackState.durationMs > 0) {
+                                        Text(
+                                            text = "Enhanced",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = if (hasProcessed) GoszColors.CloudWhite else GoszColors.CoolAsh,
+                                        )
+                                        Switch(
+                                            checked = hasProcessed && selectedMode == AudioMode.PROCESSED,
+                                            enabled = hasProcessed,
+                                            onCheckedChange = { enabled ->
+                                                val newMode = if (enabled) AudioMode.PROCESSED else AudioMode.RAW
+                                                preferredModes[item.id] = newMode
+                                                onSwitchAudioMode(item, newMode)
+                                            },
+                                            colors = SwitchDefaults.colors(
+                                                checkedThumbColor = GoszColors.CloudWhite,
+                                                checkedTrackColor = GoszColors.HeritageBlue,
+                                                uncheckedTrackColor = GoszColors.MutedSteel,
+                                                uncheckedThumbColor = GoszColors.CloudWhite.copy(alpha = 0.85f),
+                                                uncheckedBorderColor = GoszColors.CoolAsh.copy(alpha = 0.7f),
+                                            ),
+                                            modifier = Modifier.scale(0.8f),
+                                        )
+                                    }
                                 }
-                                FilterChip(
-                                    selected = activeMode == AudioMode.RAW,
-                                    onClick = { onSwitchAudioMode(item, AudioMode.RAW) },
-                                    label = { Text("Raw") },
-                                    colors = chipColors,
-                                )
-                                FilterChip(
-                                    selected = activeMode == AudioMode.PROCESSED,
-                                    onClick = { onSwitchAudioMode(item, AudioMode.PROCESSED) },
-                                    enabled = item.processedPath != null,
-                                    label = { Text("Processed") },
-                                    colors = chipColors,
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    IconButton(
+                                        onClick = { onProcess(item) },
+                                        modifier = Modifier
+                                            .size(36.dp)
+                                            .semantics { contentDescription = "Process" },
+                                    ) {
+                                        MagicWandIcon(tint = GoszColors.HeritageBlue)
+                                    }
+                                    IconButton(
+                                        onClick = { pendingUpload = item },
+                                        modifier = Modifier
+                                            .size(36.dp)
+                                            .semantics { contentDescription = "Upload" },
+                                    ) {
+                                        UploadIcon(tint = GoszColors.HeritageBlue)
+                                    }
+                                    IconButton(
+                                        onClick = { onShare(item) },
+                                        modifier = Modifier
+                                            .size(36.dp)
+                                            .semantics { contentDescription = "Export" },
+                                    ) {
+                                        ShareIcon(tint = GoszColors.HeritageBlue)
+                                    }
+                                }
                             }
                             if (isActive && playbackState.errorMessage != null) {
                                 Text(
@@ -297,26 +381,94 @@ fun LibraryScreen(
                                     )
                                 }
                             }
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.padding(top = 6.dp),
-                            ) {
-                                OutlinedButton(
-                                    onClick = { onProcess(item) },
-                                    border = blueOutline,
-                                    colors = blueButtonColors,
-                                ) { Text("Process") }
-                                OutlinedButton(
-                                    onClick = { onShare(item) },
-                                    border = blueOutline,
-                                    colors = blueButtonColors,
-                                ) { Text("Export") }
-                            }
                         }
                     }
                 }
             }
         }
+    }
+
+    pendingDrafts?.let { target ->
+        val liveTarget = recordings.firstOrNull { it.id == target.id } ?: target
+        val hasTitle = !liveTarget.titleDraft.isNullOrBlank()
+        val hasSummary = !liveTarget.summaryDraft.isNullOrBlank()
+        AlertDialog(
+            onDismissRequest = { pendingDrafts = null },
+            title = { Text("AI Drafts (Gemini Nano)") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (!hasTitle && !hasSummary) {
+                        Text(
+                            text = "No AI drafts yet. Enable AICore post-cleanup in Settings and transcribe this recording.",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    } else {
+                        if (hasTitle) {
+                            Text("Suggested Title", style = MaterialTheme.typography.labelMedium, color = GoszColors.ElectricViolet)
+                            Text(liveTarget.titleDraft.orEmpty(), style = MaterialTheme.typography.bodyMedium)
+                            TextButton(
+                                onClick = {
+                                    onApplyAiDrafts(liveTarget, liveTarget.titleDraft, null)
+                                    pendingDrafts = null
+                                },
+                            ) { Text("Apply Title") }
+                        }
+                        if (hasSummary) {
+                            Text("Suggested Description", style = MaterialTheme.typography.labelMedium, color = GoszColors.ElectricViolet)
+                            Text(liveTarget.summaryDraft.orEmpty(), style = MaterialTheme.typography.bodySmall)
+                            TextButton(
+                                onClick = {
+                                    onApplyAiDrafts(liveTarget, null, liveTarget.summaryDraft)
+                                    pendingDrafts = null
+                                },
+                            ) { Text("Apply Description") }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                if (hasTitle || hasSummary) {
+                    TextButton(
+                        onClick = {
+                            onApplyAiDrafts(liveTarget, liveTarget.titleDraft, liveTarget.summaryDraft)
+                            pendingDrafts = null
+                        },
+                    ) { Text("Apply Both") }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDrafts = null }) { Text("Close") }
+            },
+        )
+    }
+
+    pendingRename?.let { target ->
+        var newTitle by remember(target.id) { mutableStateOf(target.title.ifBlank { target.stem }) }
+        AlertDialog(
+            onDismissRequest = { pendingRename = null },
+            title = { Text("Rename recording") },
+            text = {
+                OutlinedTextField(
+                    value = newTitle,
+                    onValueChange = { newTitle = it },
+                    label = { Text("Title") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = newTitle.isNotBlank(),
+                    onClick = {
+                        onRename(target, newTitle.trim())
+                        pendingRename = null
+                    },
+                ) { Text("Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingRename = null }) { Text("Cancel") }
+            },
+        )
     }
 
     pendingDelete?.let { target ->
@@ -380,10 +532,15 @@ fun UploadDialog(
     val hasProcessed = !recording.processedPath.isNullOrBlank()
     var useProcessed by remember(recording.id, hasProcessed) { mutableStateOf(hasProcessed) }
     var saveAsDraft by remember { mutableStateOf(false) } // Default: publish now
-    var title by remember { mutableStateOf(recording.title.ifBlank { recording.stem }) }
+    var title by remember {
+        mutableStateOf(
+            recording.title.ifBlank { recording.titleDraft.orEmpty() }.ifBlank { recording.stem },
+        )
+    }
     var showMore by remember { mutableStateOf(false) }
-    var description by remember { mutableStateOf(recording.description) }
-    var episode by remember { mutableStateOf(recording.episode?.toString().orEmpty()) }
+    var description by remember {
+        mutableStateOf(recording.description.ifBlank { recording.summaryDraft.orEmpty() })
+    }
 
     val serverIgnoresTranscript = selectedServer?.serverType == ServerType.CASTOPOD &&
         PodcastField.TRANSCRIPT_FILE !in CastopodDestination.SUPPORTED_FIELDS
@@ -444,17 +601,26 @@ fun UploadDialog(
                     }
                 }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(
-                        selected = !useProcessed,
-                        onClick = { useProcessed = false },
-                        label = { Text("Raw") },
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = if (hasProcessed) "Enhanced" else "Enhanced (none)",
+                        color = if (hasProcessed) GoszColors.CloudWhite else GoszColors.CoolAsh,
                     )
-                    FilterChip(
-                        selected = useProcessed,
+                    Switch(
+                        checked = useProcessed && hasProcessed,
                         enabled = hasProcessed,
-                        onClick = { useProcessed = true },
-                        label = { Text(if (hasProcessed) "Processed" else "Processed (none)") },
+                        onCheckedChange = { useProcessed = it },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = GoszColors.CloudWhite,
+                            checkedTrackColor = GoszColors.HeritageBlue,
+                            uncheckedTrackColor = GoszColors.MutedSteel,
+                            uncheckedThumbColor = GoszColors.CloudWhite.copy(alpha = 0.85f),
+                            uncheckedBorderColor = GoszColors.CoolAsh.copy(alpha = 0.7f),
+                        ),
                     )
                 }
 
@@ -463,10 +629,17 @@ fun UploadDialog(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("Save as draft")
+                    Text("As draft")
                     Switch(
                         checked = saveAsDraft,
                         onCheckedChange = { saveAsDraft = it },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = GoszColors.CloudWhite,
+                            checkedTrackColor = GoszColors.HeritageBlue,
+                            uncheckedTrackColor = GoszColors.MutedSteel,
+                            uncheckedThumbColor = GoszColors.CloudWhite.copy(alpha = 0.85f),
+                            uncheckedBorderColor = GoszColors.CoolAsh.copy(alpha = 0.7f),
+                        ),
                     )
                 }
 
@@ -479,13 +652,6 @@ fun UploadDialog(
                         value = description,
                         onValueChange = { description = it },
                         label = { Text("Description") },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    OutlinedTextField(
-                        value = episode,
-                        onValueChange = { episode = it.filter(Char::isDigit) },
-                        label = { Text("Episode number") },
-                        singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
 
@@ -538,7 +704,7 @@ fun UploadDialog(
                             serverId = selectedServerId,
                             title = title.trim(),
                             description = description,
-                            episode = episode.toIntOrNull(),
+                            episode = recording.episode,
                             useProcessedAudio = useProcessed && hasProcessed,
                             saveAsDraft = saveAsDraft,
                         ),
@@ -550,6 +716,120 @@ fun UploadDialog(
             TextButton(onClick = onDismiss) { Text("Cancel") }
         },
     )
+}
+
+@Composable
+private fun StatusTag(label: String, color: Color) {
+    Surface(
+        shape = RoundedCornerShape(4.dp),
+        color = color.copy(alpha = 0.14f),
+        border = BorderStroke(0.5.dp, color.copy(alpha = 0.55f)),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = color,
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+        )
+    }
+}
+
+@Composable
+private fun PlayPauseIcon(isPlaying: Boolean, tint: Color) {
+    Canvas(modifier = Modifier.size(20.dp)) {
+        val w = size.width
+        val h = size.height
+        if (isPlaying) {
+            val barW = w * 0.24f
+            val corner = CornerRadius(w * 0.06f, w * 0.06f)
+            drawRoundRect(color = tint, topLeft = Offset(w * 0.18f, h * 0.14f), size = Size(barW, h * 0.72f), cornerRadius = corner)
+            drawRoundRect(color = tint, topLeft = Offset(w * 0.58f, h * 0.14f), size = Size(barW, h * 0.72f), cornerRadius = corner)
+        } else {
+            val path = Path().apply {
+                moveTo(w * 0.22f, h * 0.12f)
+                lineTo(w * 0.86f, h * 0.5f)
+                lineTo(w * 0.22f, h * 0.88f)
+                close()
+            }
+            drawPath(path = path, color = tint)
+        }
+    }
+}
+
+@Composable
+private fun MagicWandIcon(tint: Color) {
+    Canvas(modifier = Modifier.size(20.dp)) {
+        val w = size.width
+        val h = size.height
+        val stroke = w * 0.1f
+        // Wand shaft
+        drawLine(
+            color = tint,
+            start = Offset(w * 0.16f, h * 0.84f),
+            end = Offset(w * 0.68f, h * 0.32f),
+            strokeWidth = stroke,
+            cap = StrokeCap.Round,
+        )
+        // Sparkles at tip
+        val spark = GoszColors.ElectricViolet
+        drawLine(color = spark, start = Offset(w * 0.72f, h * 0.10f), end = Offset(w * 0.72f, h * 0.24f), strokeWidth = stroke * 0.7f, cap = StrokeCap.Round)
+        drawLine(color = spark, start = Offset(w * 0.65f, h * 0.17f), end = Offset(w * 0.79f, h * 0.17f), strokeWidth = stroke * 0.7f, cap = StrokeCap.Round)
+        drawLine(color = spark, start = Offset(w * 0.86f, h * 0.28f), end = Offset(w * 0.86f, h * 0.40f), strokeWidth = stroke * 0.6f, cap = StrokeCap.Round)
+        drawLine(color = spark, start = Offset(w * 0.80f, h * 0.34f), end = Offset(w * 0.92f, h * 0.34f), strokeWidth = stroke * 0.6f, cap = StrokeCap.Round)
+        drawCircle(color = spark, radius = w * 0.055f, center = Offset(w * 0.50f, h * 0.20f))
+    }
+}
+
+@Composable
+private fun MenuTrashIcon(tint: Color) {
+    Canvas(modifier = Modifier.size(18.dp)) {
+        val w = size.width
+        val h = size.height
+        val stroke = w * 0.09f
+        drawLine(color = tint, start = Offset(w * 0.18f, h * 0.25f), end = Offset(w * 0.82f, h * 0.25f), strokeWidth = stroke, cap = StrokeCap.Round)
+        drawLine(color = tint, start = Offset(w * 0.38f, h * 0.14f), end = Offset(w * 0.62f, h * 0.14f), strokeWidth = stroke, cap = StrokeCap.Round)
+        drawLine(color = tint, start = Offset(w * 0.26f, h * 0.25f), end = Offset(w * 0.30f, h * 0.86f), strokeWidth = stroke, cap = StrokeCap.Round)
+        drawLine(color = tint, start = Offset(w * 0.74f, h * 0.25f), end = Offset(w * 0.70f, h * 0.86f), strokeWidth = stroke, cap = StrokeCap.Round)
+        drawLine(color = tint, start = Offset(w * 0.30f, h * 0.86f), end = Offset(w * 0.70f, h * 0.86f), strokeWidth = stroke, cap = StrokeCap.Round)
+        drawLine(color = tint, start = Offset(w * 0.43f, h * 0.40f), end = Offset(w * 0.43f, h * 0.72f), strokeWidth = stroke * 0.8f, cap = StrokeCap.Round)
+        drawLine(color = tint, start = Offset(w * 0.57f, h * 0.40f), end = Offset(w * 0.57f, h * 0.72f), strokeWidth = stroke * 0.8f, cap = StrokeCap.Round)
+    }
+}
+
+@Composable
+private fun UploadIcon(tint: Color) {
+    Canvas(modifier = Modifier.size(20.dp)) {
+        val w = size.width
+        val h = size.height
+        val stroke = w * 0.09f
+        val cx = w * 0.5f
+        // Up arrow
+        drawLine(color = tint, start = Offset(cx, h * 0.65f), end = Offset(cx, h * 0.16f), strokeWidth = stroke, cap = StrokeCap.Round)
+        drawLine(color = tint, start = Offset(w * 0.3f, h * 0.36f), end = Offset(cx, h * 0.16f), strokeWidth = stroke, cap = StrokeCap.Round)
+        drawLine(color = tint, start = Offset(w * 0.7f, h * 0.36f), end = Offset(cx, h * 0.16f), strokeWidth = stroke, cap = StrokeCap.Round)
+        // Tray
+        drawLine(color = tint, start = Offset(w * 0.18f, h * 0.66f), end = Offset(w * 0.18f, h * 0.84f), strokeWidth = stroke, cap = StrokeCap.Round)
+        drawLine(color = tint, start = Offset(w * 0.18f, h * 0.84f), end = Offset(w * 0.82f, h * 0.84f), strokeWidth = stroke, cap = StrokeCap.Round)
+        drawLine(color = tint, start = Offset(w * 0.82f, h * 0.66f), end = Offset(w * 0.82f, h * 0.84f), strokeWidth = stroke, cap = StrokeCap.Round)
+    }
+}
+
+@Composable
+private fun ShareIcon(tint: Color) {
+    Canvas(modifier = Modifier.size(20.dp)) {
+        val w = size.width
+        val h = size.height
+        val r = w * 0.12f
+        val left = Offset(w * 0.22f, h * 0.5f)
+        val topRight = Offset(w * 0.78f, h * 0.2f)
+        val bottomRight = Offset(w * 0.78f, h * 0.8f)
+        val stroke = w * 0.09f
+        drawLine(color = tint, start = left, end = topRight, strokeWidth = stroke, cap = StrokeCap.Round)
+        drawLine(color = tint, start = left, end = bottomRight, strokeWidth = stroke, cap = StrokeCap.Round)
+        drawCircle(color = tint, radius = r, center = left)
+        drawCircle(color = tint, radius = r, center = topRight)
+        drawCircle(color = tint, radius = r, center = bottomRight)
+    }
 }
 
 private fun formatMs(ms: Int): String {

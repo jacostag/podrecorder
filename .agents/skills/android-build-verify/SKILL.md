@@ -31,8 +31,15 @@ JAVA_HOME=/usr/lib/jvm/java-21-openjdk \
 ```
 
 ## 3. Signed Release APK & Verification
-Requires gitignored `podrecorder-release.jks` and `keystore.properties` in repo root:
+Requires gitignored `podrecorder-release.jks` and `keystore.properties` in repo root.
+Release builds ship `arm64-v8a` only (for real phones like Pixel 11; ~48 MB) and will **not** install on `x86_64` emulators (`debug` keeps `arm64-v8a` + `x86_64` for `medium_phone`):
 ```bash
 JAVA_HOME=/usr/lib/jvm/java-21-openjdk ./gradlew assembleRelease --console=plain
 /home/gosz/Android/Sdk/build-tools/36.0.0/apksigner verify --print-certs app/build/outputs/apk/release/app-release.apk
+unzip -l app/build/outputs/apk/release/app-release.apk 'lib/*'
 ```
+Confirm only `lib/arm64-v8a/*.so` entries appear (no `x86_64`, `x86`, or `armeabi-v7a`).
+
+## Known Gotchas
+- **`INSTALL_FAILED_UPDATE_INCOMPATIBLE` on emulator:** Uninstall the release-signed `com.podrecorder` before running `connectedDebugAndroidTest`.
+- **`sherpa-onnx` AAR:** Use the static-link ORT AAR (`app/libs/sherpa-onnx-static-link-onnxruntime-2.0.4.aar`, gitignored) so `libonnxruntime.so` never collides with `onnxruntime-android`.

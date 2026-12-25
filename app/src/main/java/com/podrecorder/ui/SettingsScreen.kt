@@ -1,6 +1,7 @@
 package com.podrecorder.ui
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -11,6 +12,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -20,6 +22,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -37,6 +40,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.podrecorder.capture.MicOption
@@ -76,9 +84,12 @@ fun SettingsScreen(
     onDeleteServer: (ServerConfig) -> Unit,
     onSetDefaultServer: (String) -> Unit,
     onDownloadDenoiserModel: (url: String) -> Unit,
+    onCheckDenoiserModel: () -> Unit = {},
     onDeleteDenoiserModel: () -> Unit,
     onDownloadTranscriptionModel: (url: String) -> Unit,
+    onCheckTranscriptionModel: () -> Unit = {},
     onDeleteTranscriptionModel: () -> Unit,
+    denoiserStatusMessage: String? = null,
     geminiNanoStatusMessage: String? = null,
     onPrepareGeminiNano: () -> Unit = {},
 ) {
@@ -193,14 +204,8 @@ fun SettingsScreen(
             ToggleRow("High-pass filter (80 Hz)", settings.enableHighPass) { v ->
                 onUpdateSettings { it.copy(enableHighPass = v) }
             }
-            ToggleRow("AI Speech Enhancement (DeepFilterNet3)", settings.enableDenoiser) { v ->
-                onUpdateSettings { it.copy(enableDenoiser = v) }
-            }
             ToggleRow("Broadcast Voice EQ (-2 dB mud / +1.5 dB presence)", settings.enableVoiceEq) { v ->
                 onUpdateSettings { it.copy(enableVoiceEq = v) }
-            }
-            ToggleRow("De-esser (7 kHz split-band)", settings.enableDeEsser) { v ->
-                onUpdateSettings { it.copy(enableDeEsser = v) }
             }
             ToggleRow("Compressor", settings.enableCompressor) { v ->
                 onUpdateSettings { it.copy(enableCompressor = v) }
@@ -224,6 +229,17 @@ fun SettingsScreen(
             ToggleRow("Silence trimming (Silero VAD)", settings.enableSilenceTrim) { v ->
                 onUpdateSettings { it.copy(enableSilenceTrim = v) }
             }
+            ToggleRow("AI Speech Enhancement (DeepFilterNet3) *", settings.enableDenoiser) { v ->
+                onUpdateSettings { it.copy(enableDenoiser = v) }
+            }
+            ToggleRow("De-esser (7 kHz split-band) *", settings.enableDeEsser) { v ->
+                onUpdateSettings { it.copy(enableDeEsser = v) }
+            }
+            Text(
+                text = "* Recommended to keep off unless there is heavy background noise.",
+                style = MaterialTheme.typography.bodySmall,
+                color = GoszColors.ElectricViolet,
+            )
 
             HorizontalDivider(color = GoszColors.MutedSteel)
             Text("DeepFilterNet3 Model", style = MaterialTheme.typography.titleSmall, color = GoszColors.CloudWhite)
@@ -234,25 +250,40 @@ fun SettingsScreen(
                     "Not installed (optional — pass-through until downloaded)"
                 },
                 style = MaterialTheme.typography.bodySmall,
-                color = GoszColors.CoolAsh,
+                color = if (denoiserInstalled) GoszColors.ElectricViolet else GoszColors.CoolAsh,
             )
-            OutlinedTextField(
-                value = denoiserUrl,
-                onValueChange = { denoiserUrl = it },
-                label = { Text("DeepFilterNet3 ONNX (.tar.gz) URL") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (denoiserInstalled) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    OutlinedButton(
+                        onClick = onCheckDenoiserModel,
+                        border = blueOutline,
+                        colors = blueButtonColors,
+                    ) { Text("Check") }
+                    IconButton(
+                        onClick = onDeleteDenoiserModel,
+                        modifier = Modifier.semantics { contentDescription = "Delete denoiser" },
+                    ) { TrashIcon(tint = GoszColors.OnAirCrimson) }
+                }
+            } else {
+                OutlinedTextField(
+                    value = denoiserUrl,
+                    onValueChange = { denoiserUrl = it },
+                    label = { Text("DeepFilterNet3 ONNX (.tar.gz) URL") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
                 OutlinedButton(
                     onClick = { onDownloadDenoiserModel(denoiserUrl.trim()) },
                     enabled = denoiserUrl.isNotBlank(),
                     border = blueOutline,
                     colors = blueButtonColors,
                 ) { Text("Download Denoiser") }
-                if (denoiserInstalled) {
-                    OutlinedButton(onClick = onDeleteDenoiserModel) { Text("Delete Denoiser") }
-                }
+            }
+            denoiserStatusMessage?.let { msg ->
+                Text(text = msg, style = MaterialTheme.typography.bodySmall, color = GoszColors.AcidLime)
             }
         }
 
@@ -261,7 +292,8 @@ fun SettingsScreen(
             expanded = expandTranscription,
             onToggle = { expandTranscription = !expandTranscription },
         ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            @OptIn(ExperimentalLayoutApi::class)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 WhisperModelPreset.entries.forEach { preset ->
                     FilterChip(
                         selected = selectedPreset == preset,
@@ -269,13 +301,21 @@ fun SettingsScreen(
                         colors = blueChipColors,
                         label = {
                             Text(
-                                if (preset == WhisperModelPreset.TINY_INT8) "Tiny int8 (~${preset.approxSizeMb} MB)"
-                                else "Base int8 (~${preset.approxSizeMb} MB)",
+                                when (preset) {
+                                    WhisperModelPreset.TINY_INT8 -> "Tiny (~${preset.approxSizeMb} MB)"
+                                    WhisperModelPreset.BASE_INT8 -> "Base (~${preset.approxSizeMb} MB)"
+                                    WhisperModelPreset.SMALL_INT8 -> "Small ES/multi (~${preset.approxSizeMb} MB)"
+                                },
                             )
                         },
                     )
                 }
             }
+            Text(
+                text = "All Whisper presets are multilingual and support Spanish when Language is set to ES or Auto.",
+                style = MaterialTheme.typography.bodySmall,
+                color = GoszColors.CoolAsh,
+            )
             Text(
                 text = if (modelInstalled) {
                     "${selectedPreset.label}: Installed (${modelSizeBytes / (1024 * 1024)} MB)"
@@ -283,25 +323,37 @@ fun SettingsScreen(
                     "${selectedPreset.label}: Not installed (optional — manual SRT/VTT still works)"
                 },
                 style = MaterialTheme.typography.bodySmall,
-                color = GoszColors.CoolAsh,
+                color = if (modelInstalled) GoszColors.ElectricViolet else GoszColors.CoolAsh,
             )
-            OutlinedTextField(
-                value = whisperUrl,
-                onValueChange = { whisperUrl = it },
-                label = { Text("Sherpa-ONNX Whisper URL") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (modelInstalled) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    OutlinedButton(
+                        onClick = onCheckTranscriptionModel,
+                        border = blueOutline,
+                        colors = blueButtonColors,
+                    ) { Text("Check") }
+                    IconButton(
+                        onClick = onDeleteTranscriptionModel,
+                        modifier = Modifier.semantics { contentDescription = "Delete model" },
+                    ) { TrashIcon(tint = GoszColors.OnAirCrimson) }
+                }
+            } else {
+                OutlinedTextField(
+                    value = whisperUrl,
+                    onValueChange = { whisperUrl = it },
+                    label = { Text("Sherpa-ONNX Whisper URL") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
                 OutlinedButton(
                     onClick = { onDownloadTranscriptionModel(whisperUrl.trim()) },
                     enabled = whisperUrl.isNotBlank(),
                     border = blueOutline,
                     colors = blueButtonColors,
                 ) { Text("Download Model") }
-                if (modelInstalled) {
-                    OutlinedButton(onClick = onDeleteTranscriptionModel) { Text("Delete Model") }
-                }
             }
             modelStatusMessage?.let { msg ->
                 Text(text = msg, style = MaterialTheme.typography.bodySmall, color = GoszColors.AcidLime)
@@ -504,7 +556,9 @@ fun SettingsScreen(
             Text(
                 text = "PodRecorder is licensed under GNU GPL v3.0+ (GPL-3.0-or-later). " +
                     "Includes FLAME (LGPL-2.0+), libebur128 (MIT), ONNX Runtime (MIT), " +
-                    "Silero VAD (MIT), DeepFilterNet3 (MIT/Apache-2.0), and Sherpa-ONNX (Apache-2.0).",
+                    "Silero VAD (MIT), DeepFilterNet3 (MIT/Apache-2.0), and Sherpa-ONNX (Apache-2.0). " +
+                    "This app makes a best effort to stay open source and work offline, " +
+                    "while trying to leverage on-device AI capabilities where available.",
                 style = MaterialTheme.typography.bodySmall,
                 color = GoszColors.CoolAsh,
             )
@@ -682,7 +736,29 @@ private fun ToggleRow(label: String, checked: Boolean, onCheckedChange: (Boolean
             colors = SwitchDefaults.colors(
                 checkedTrackColor = GoszColors.HeritageBlue,
                 checkedThumbColor = GoszColors.CloudWhite,
+                uncheckedTrackColor = GoszColors.MutedSteel,
+                uncheckedThumbColor = GoszColors.CloudWhite.copy(alpha = 0.85f),
+                uncheckedBorderColor = GoszColors.CoolAsh.copy(alpha = 0.7f),
             ),
         )
+    }
+}
+
+@Composable
+private fun TrashIcon(tint: Color) {
+    Canvas(modifier = Modifier.size(20.dp)) {
+        val w = size.width
+        val h = size.height
+        val stroke = w * 0.09f
+        // Lid + handle
+        drawLine(color = tint, start = Offset(w * 0.18f, h * 0.25f), end = Offset(w * 0.82f, h * 0.25f), strokeWidth = stroke, cap = StrokeCap.Round)
+        drawLine(color = tint, start = Offset(w * 0.38f, h * 0.14f), end = Offset(w * 0.62f, h * 0.14f), strokeWidth = stroke, cap = StrokeCap.Round)
+        // Body
+        drawLine(color = tint, start = Offset(w * 0.26f, h * 0.25f), end = Offset(w * 0.30f, h * 0.86f), strokeWidth = stroke, cap = StrokeCap.Round)
+        drawLine(color = tint, start = Offset(w * 0.74f, h * 0.25f), end = Offset(w * 0.70f, h * 0.86f), strokeWidth = stroke, cap = StrokeCap.Round)
+        drawLine(color = tint, start = Offset(w * 0.30f, h * 0.86f), end = Offset(w * 0.70f, h * 0.86f), strokeWidth = stroke, cap = StrokeCap.Round)
+        // Slats
+        drawLine(color = tint, start = Offset(w * 0.43f, h * 0.40f), end = Offset(w * 0.43f, h * 0.72f), strokeWidth = stroke * 0.8f, cap = StrokeCap.Round)
+        drawLine(color = tint, start = Offset(w * 0.57f, h * 0.40f), end = Offset(w * 0.57f, h * 0.72f), strokeWidth = stroke * 0.8f, cap = StrokeCap.Round)
     }
 }

@@ -9,7 +9,6 @@ enum class PodcastField {
     EPISODE,
     AUTHOR,
     COVER_IMAGE,
-    CHAPTERS_JSON,
     TRANSCRIPT_FILE,
 }
 
@@ -21,7 +20,6 @@ data class EpisodeUploadRequest(
     val episode: Int? = null,
     val author: String = "",
     val coverImage: File? = null,
-    val chaptersJson: File? = null,
     val transcriptFile: File? = null,
     val publishImmediately: Boolean = false,
 )

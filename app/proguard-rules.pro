@@ -9,6 +9,14 @@
 # Preserve ONNX Runtime JNI classes
 -keep class ai.onnxruntime.** { *; }
 
+# Preserve Sherpa-ONNX JNI config/result classes (C++ looks up fields like decodingMethod by name)
+-keep class com.k2fsa.sherpa.onnx.** { *; }
+
+# Preserve ML Kit GenAI / AICore classes from R8 stripping in release builds
+-keep class com.google.mlkit.genai.** { *; }
+-keep class com.google.mlkit.common.** { *; }
+-keep class com.google.android.apps.aicore.** { *; }
+
 # Silence optional warnings from OkHttp / Commons Compress
 -dontwarn okhttp3.**
 -dontwarn okio.**

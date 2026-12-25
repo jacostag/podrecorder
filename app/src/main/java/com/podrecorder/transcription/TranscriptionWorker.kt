@@ -100,6 +100,7 @@ class TranscriptionWorker(
             db.recordingDao().upsert(
                 recording.copy(
                     transcriptPath = primaryFile.absolutePath,
+                    titleDraft = postResult.titleDraft ?: recording.titleDraft,
                     summaryDraft = postResult.summaryDraft ?: recording.summaryDraft,
                 ),
             )
@@ -107,7 +108,9 @@ class TranscriptionWorker(
             Result.success(
                 workDataOf(
                     KEY_TRANSCRIPT_PATH to primaryFile.absolutePath,
+                    KEY_TITLE_DRAFT to (postResult.titleDraft ?: ""),
                     KEY_SUMMARY_DRAFT to (postResult.summaryDraft ?: ""),
+                    KEY_AI_NOTE to (postResult.diagnostic ?: ""),
                 ),
             )
         } catch (t: Throwable) {
@@ -118,7 +121,9 @@ class TranscriptionWorker(
     companion object {
         const val KEY_RECORDING_ID = "recording_id"
         const val KEY_TRANSCRIPT_PATH = "transcript_path"
+        const val KEY_TITLE_DRAFT = "title_draft"
         const val KEY_SUMMARY_DRAFT = "summary_draft"
+        const val KEY_AI_NOTE = "ai_note"
         const val KEY_ERROR = "error"
 
         fun buildRequest(recordingId: Long): OneTimeWorkRequest =

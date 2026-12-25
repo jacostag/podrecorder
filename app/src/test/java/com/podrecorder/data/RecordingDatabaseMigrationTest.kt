@@ -32,4 +32,55 @@ class RecordingDatabaseMigrationTest {
         val entity = RecordingEntity(stem = "ep", rawWavPath = "/tmp/ep.wav")
         assertNull(entity.summaryDraft)
     }
+
+    @Test
+    fun migration2To3AddsNullableExportedAtMsColumn() {
+        val executedSql = mutableListOf<String>()
+        val fakeDb = Proxy.newProxyInstance(
+            SupportSQLiteDatabase::class.java.classLoader,
+            arrayOf(SupportSQLiteDatabase::class.java),
+        ) { _, method, args ->
+            if (method.name == "execSQL" && args != null && args.isNotEmpty()) {
+                executedSql += args[0] as String
+            }
+            null
+        } as SupportSQLiteDatabase
+
+        assertEquals(2, RecordingDatabase.MIGRATION_2_3.startVersion)
+        assertEquals(3, RecordingDatabase.MIGRATION_2_3.endVersion)
+        RecordingDatabase.MIGRATION_2_3.migrate(fakeDb)
+        assertEquals(
+            listOf("ALTER TABLE recordings ADD COLUMN exportedAtMs INTEGER"),
+            executedSql,
+        )
+
+        val entity = RecordingEntity(stem = "ep", rawWavPath = "/tmp/ep.wav")
+        assertNull(entity.exportedAtMs)
+    }
+
+    @Test
+    fun migration3To4RebuildsTableDroppingChaptersAndAddingTitleDraft() {
+        val executedSql = mutableListOf<String>()
+        val fakeDb = Proxy.newProxyInstance(
+            SupportSQLiteDatabase::class.java.classLoader,
+            arrayOf(SupportSQLiteDatabase::class.java),
+        ) { _, method, args ->
+            if (method.name == "execSQL" && args != null && args.isNotEmpty()) {
+                executedSql += args[0] as String
+            }
+            null
+        } as SupportSQLiteDatabase
+
+        assertEquals(3, RecordingDatabase.MIGRATION_3_4.startVersion)
+        assertEquals(4, RecordingDatabase.MIGRATION_3_4.endVersion)
+        RecordingDatabase.MIGRATION_3_4.migrate(fakeDb)
+        assertEquals(4, executedSql.size)
+        assertEquals(false, executedSql[0].contains("chaptersPath"))
+        assertEquals(true, executedSql[0].contains("titleDraft TEXT"))
+        assertEquals("DROP TABLE recordings", executedSql[2])
+        assertEquals("ALTER TABLE recordings_new RENAME TO recordings", executedSql[3])
+
+        val entity = RecordingEntity(stem = "ep", rawWavPath = "/tmp/ep.wav")
+        assertNull(entity.titleDraft)
+    }
 }

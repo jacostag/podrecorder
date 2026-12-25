@@ -71,28 +71,19 @@ class TranscriptionTest {
     }
 
     @Test
-    fun validatesChaptersJsonAndTranscriptsWithoutOverwritingOnFailure() {
+    fun validatesTranscriptsWithoutOverwritingOnFailure() {
         val destDir = File(tempFolder.root, "meta").apply { mkdirs() }
-        val validChapters = File(tempFolder.root, "chapters.json").apply {
-            writeText("""{"version":"1.2.0","chapters":[{"startTime":0,"title":"Intro"}]}""")
-        }
-        val validResult = MetadataAttachmentValidator.importChaptersFile(validChapters, destDir, "ep1")
-        assertTrue(validResult is AttachmentValidationResult.Valid)
-        val savedFile = (validResult as AttachmentValidationResult.Valid).file
-        val savedContent = savedFile.readText()
-
-        val badChapters = File(tempFolder.root, "bad.json").apply { writeText("{not valid json") }
-        val badResult = MetadataAttachmentValidator.importChaptersFile(badChapters, destDir, "ep1")
-        assertTrue(badResult is AttachmentValidationResult.Invalid)
-        assertEquals(savedContent, savedFile.readText())
-
         val validVtt = File(tempFolder.root, "ok.vtt").apply {
             writeText("WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nHi\n")
         }
-        assertTrue(MetadataAttachmentValidator.importTranscriptFile(validVtt, destDir, "ep1") is AttachmentValidationResult.Valid)
+        val saved = MetadataAttachmentValidator.importTranscriptFile(validVtt, destDir, "ep1")
+        assertTrue(saved is AttachmentValidationResult.Valid)
+        val savedFile = (saved as AttachmentValidationResult.Valid).file
+        val savedContent = savedFile.readText()
 
         val badSrt = File(tempFolder.root, "bad.srt").apply { writeText("no cues here") }
         assertTrue(MetadataAttachmentValidator.importTranscriptFile(badSrt, destDir, "ep1") is AttachmentValidationResult.Invalid)
+        assertEquals(savedContent, savedFile.readText())
     }
 
     @Test
@@ -197,5 +188,6 @@ class TranscriptionTest {
             processed.segments,
         )
         assertEquals("Brief episode summary.", processed.summaryDraft)
+        assertEquals("Brief episode summary", processed.titleDraft)
     }
 }

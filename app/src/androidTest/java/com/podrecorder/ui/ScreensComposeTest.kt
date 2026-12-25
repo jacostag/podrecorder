@@ -68,13 +68,13 @@ class ScreensComposeTest {
             }
         }
         composeRule.onNodeWithText("Title").assertIsDisplayed()
-        composeRule.onNodeWithText("Save as draft").assertIsDisplayed()
-        composeRule.onNodeWithText("Raw").assertIsDisplayed()
+        composeRule.onNodeWithText("As draft").assertIsDisplayed()
+        composeRule.onNodeWithText("Enhanced (none)").assertIsDisplayed()
         composeRule.onNodeWithText("Description").assertDoesNotExist()
 
         composeRule.onNodeWithText("More options").performClick()
         composeRule.onNodeWithText("Description").assertIsDisplayed()
-        composeRule.onNodeWithText("Episode number").assertIsDisplayed()
+        composeRule.onNodeWithText("Episode number").assertDoesNotExist()
         composeRule.onNodeWithText("Select SRT/VTT").assertIsDisplayed()
         composeRule.onNodeWithText("Select Image").assertIsDisplayed()
     }
@@ -117,5 +117,67 @@ class ScreensComposeTest {
         assertEquals(80, latest.flameBitrateKbps)
         // Verify GPL-3.0-or-later notice is present.
         assertFalse(latest.castopodBaseUrl.isNotEmpty())
+    }
+
+    @Test
+    fun libraryCardShowsTagsEnhancedToggleIconButtonsAndRename() {
+        val rec = RecordingEntity(
+            id = 42L,
+            stem = "take_42",
+            rawWavPath = "/tmp/take_42.wav",
+            processedPath = "/tmp/take_42_enhanced.wav",
+            transcriptPath = "/tmp/take_42.vtt",
+            exportedAtMs = 1_700_000_000_000L,
+            title = "Original Title",
+        )
+        var renamedTo: String? = null
+        var playMode: AudioMode? = null
+        var shared = false
+
+        composeRule.setContent {
+            MaterialTheme {
+                LibraryScreen(
+                    recordings = listOf(rec),
+                    servers = emptyList(),
+                    defaultServerId = null,
+                    statusMessage = null,
+                    playbackState = PlaybackState(),
+                    onTogglePlay = { _, mode -> playMode = mode },
+                    onSwitchAudioMode = { _, _ -> },
+                    onSeekTo = {},
+                    onRename = { _, newTitle -> renamedTo = newTitle },
+                    onDelete = {},
+                    onShare = { shared = true },
+                    onProcess = {},
+                    onTranscribe = {},
+                    onAttachTranscript = {},
+                    onAttachCover = {},
+                    onClearTranscript = {},
+                    onClearCover = {},
+                    onUpload = { _, _ -> },
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("Processed").assertIsDisplayed()
+        composeRule.onNodeWithText("Transcribed").assertIsDisplayed()
+        composeRule.onNodeWithText("Exported").assertIsDisplayed()
+        composeRule.onNodeWithText("RAW").assertDoesNotExist()
+        composeRule.onNodeWithText("Enhanced").assertDoesNotExist()
+
+        composeRule.onNodeWithContentDescription("Play").performClick()
+        assertEquals(AudioMode.RAW, playMode)
+
+        composeRule.onNodeWithContentDescription("Upload").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Export").performClick()
+        assertEquals(true, shared)
+
+        composeRule.onNodeWithText("⋮").performClick()
+        composeRule.onNodeWithText("AI Drafts").assertIsDisplayed()
+        composeRule.onNodeWithText("Chapters JSON").assertDoesNotExist()
+        composeRule.onNodeWithText("Rename").performClick()
+        composeRule.onNodeWithText("Rename recording").assertIsDisplayed()
+        composeRule.onNodeWithText("Save").performClick()
+        assertEquals("Original Title", renamedTo)
     }
 }

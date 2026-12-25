@@ -83,8 +83,8 @@ fun RecordScreen(
             .fillMaxSize()
             .padding(24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
     ) {
+        Spacer(Modifier.weight(1f))
         Text(
             text = when (state.status) {
                 RecordingStatus.IDLE -> "Ready"
@@ -162,25 +162,6 @@ fun RecordScreen(
         }
         Spacer(Modifier.height(20.dp))
 
-        val micText = state.activeMicLabel.ifBlank { selectedMic?.label ?: "Default Microphone" }
-        AssistChip(
-            onClick = {},
-            border = BorderStroke(1.dp, GoszColors.HeritageBlue.copy(alpha = 0.7f)),
-            colors = AssistChipDefaults.assistChipColors(
-                containerColor = GoszColors.CardGraphite,
-                labelColor = GoszColors.CloudWhite,
-            ),
-            label = {
-                Text(
-                    if (selectedMic?.isLowResWarning == true || state.activeMicLowResWarning) {
-                        "$micText (Low-Res BT)"
-                    } else {
-                        micText
-                    },
-                )
-            },
-        )
-
         state.errorMessage?.let { msg ->
             Text(
                 text = msg,
@@ -235,6 +216,25 @@ fun RecordScreen(
                 }
             }
         }
+        Spacer(Modifier.weight(1f))
+        val micText = state.activeMicLabel.ifBlank { selectedMic?.label ?: "Default Microphone" }
+        AssistChip(
+            onClick = {},
+            border = BorderStroke(1.dp, GoszColors.HeritageBlue.copy(alpha = 0.7f)),
+            colors = AssistChipDefaults.assistChipColors(
+                containerColor = GoszColors.CardGraphite,
+                labelColor = GoszColors.CloudWhite,
+            ),
+            label = {
+                Text(
+                    if (selectedMic?.isLowResWarning == true || state.activeMicLowResWarning) {
+                        "$micText (Low-Res BT)"
+                    } else {
+                        micText
+                    },
+                )
+            },
+        )
     }
 
     if (showBtWarning) {

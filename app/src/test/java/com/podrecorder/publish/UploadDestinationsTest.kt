@@ -50,7 +50,7 @@ class UploadDestinationsTest {
         assertTrue(rawBody.contains("podcast_id"))
         assertTrue(rawBody.contains("42"))
         assertTrue(rawBody.contains("Ep 1"))
-        assertFalse(dest.supportedFields.contains(PodcastField.CHAPTERS_JSON))
+        assertFalse(dest.supportedFields.isEmpty())
 
         // Immediate publish calls /publish after creating the episode.
         server.enqueue(MockResponse().setResponseCode(201).setBody("""{"id":"100"}"""))
@@ -67,9 +67,6 @@ class UploadDestinationsTest {
     @Test
     fun kutPodSendsBearerTokenPodcast2AssetsAndPreservesLocalFilesOnError() = runTest {
         val audio = File(tempFolder.root, "ep_enhanced.mp3").apply { writeBytes(ByteArray(32) { 2 }) }
-        val chapters = File(tempFolder.root, "ep_chapters.json").apply {
-            writeText("""{"version":"1.2.0","chapters":[{"startTime":0,"title":"Intro"}]}""")
-        }
         val transcript = File(tempFolder.root, "ep_enhanced.vtt").apply {
             writeText("WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nHi\n")
         }
@@ -81,7 +78,6 @@ class UploadDestinationsTest {
                 audioFile = audio,
                 title = "KutPod Ep",
                 author = "Host",
-                chaptersJson = chapters,
                 transcriptFile = transcript,
                 publishImmediately = false,
             ),
@@ -93,7 +89,6 @@ class UploadDestinationsTest {
         assertEquals("Bearer tok-abc", req.getHeader("Authorization"))
         val bodyText = req.body.readUtf8()
         assertTrue(bodyText.contains("draft"))
-        assertTrue(bodyText.contains("chapters"))
         assertTrue(bodyText.contains("transcript"))
         assertTrue(bodyText.contains("Host"))
 
@@ -103,7 +98,6 @@ class UploadDestinationsTest {
         assertTrue(err is UploadResult.Failure)
         assertEquals(401, (err as UploadResult.Failure).httpCode)
         assertTrue(audio.exists())
-        assertTrue(chapters.exists())
         assertTrue(transcript.exists())
     }
 }
