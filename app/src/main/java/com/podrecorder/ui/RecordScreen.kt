@@ -1,0 +1,521 @@
+package com.podrecorder.ui
+
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.podrecorder.capture.MicOption
+import com.podrecorder.capture.RecordingService
+import com.podrecorder.capture.RecordingState
+import com.podrecorder.capture.RecordingStatus
+import com.podrecorder.data.VuMeterMode
+import com.podrecorder.ui.theme.GoszColors
+import com.podrecorder.ui.theme.JetBrainsMonoFamily
+import kotlinx.coroutines.delay
+import java.util.Locale
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
+
+@Composable
+fun RecordScreen(
+    state: RecordingState,
+    selectedMic: MicOption?,
+    exportLabel: String,
+    vuMeterMode: VuMeterMode = VuMeterMode.OFF,
+    onStartRecording: () -> Unit,
+    onPause: () -> Unit,
+    onResume: () -> Unit,
+    onStop: () -> Unit,
+    onExport: () -> Unit = {},
+) {
+    var showBtWarning by remember { mutableStateOf(false) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Text(
+            text = when (state.status) {
+                RecordingStatus.IDLE -> "Ready"
+                RecordingStatus.RECORDING -> "Recording"
+                RecordingStatus.PAUSED -> "Paused"
+                RecordingStatus.ERROR -> "Error"
+            },
+            style = MaterialTheme.typography.headlineMedium,
+            color = if (state.status == RecordingStatus.RECORDING) GoszColors.OnAirCrimson else GoszColors.CloudWhite,
+        )
+        Spacer(Modifier.height(10.dp))
+        Surface(
+            shape = MaterialTheme.shapes.medium,
+            color = GoszColors.CardGraphite,
+            border = BorderStroke(1.dp, GoszColors.MutedSteel),
+        ) {
+            Text(
+                text = formatElapsed(state.elapsedMs),
+                style = MaterialTheme.typography.displayMedium.copy(
+                    fontFamily = JetBrainsMonoFamily,
+                    fontWeight = FontWeight.Medium,
+                    fontFeatureSettings = "tnum",
+                ),
+                color = GoszColors.CloudWhite,
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
+            )
+        }
+        if (state.status == RecordingStatus.RECORDING) {
+            Text(
+                text = if (state.isClipping) {
+                    "CLIPPING • ${String.format(Locale.US, "%.1f", state.peakDbfs)} dBFS"
+                } else {
+                    "${String.format(Locale.US, "%.1f", state.peakDbfs)} dBFS"
+                },
+                color = if (state.isClipping) GoszColors.OnAirCrimson else GoszColors.CoolAsh,
+                style = MaterialTheme.typography.labelLarge.copy(fontFamily = JetBrainsMonoFamily),
+                modifier = Modifier.padding(top = 6.dp),
+            )
+        }
+        Spacer(Modifier.height(16.dp))
+        val isActive = state.status == RecordingStatus.RECORDING
+        when (vuMeterMode) {
+            VuMeterMode.ANALOG -> {
+                AnalogVuMeter(
+                    rmsDbfs = if (isActive) state.rmsDbfs else -96f,
+                    peakDbfs = if (isActive) state.peakDbfs else -96f,
+                    isActive = isActive,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(116.dp),
+                )
+                Spacer(Modifier.height(12.dp))
+            }
+            VuMeterMode.LED_BAR -> {
+                LedBarVuMeter(
+                    rmsDbfs = if (isActive) state.rmsDbfs else -96f,
+                    peakDbfs = if (isActive) state.peakDbfs else -96f,
+                    isActive = isActive,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(12.dp))
+            }
+            VuMeterMode.OFF -> Unit
+        }
+        LiveWaveform(
+            samples = state.waveformSamples,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(84.dp),
+        )
+        Spacer(Modifier.height(16.dp))
+
+        val micText = state.activeMicLabel.ifBlank { selectedMic?.label ?: "Default Microphone" }
+        AssistChip(
+            onClick = {},
+            label = {
+                Text(
+                    if (selectedMic?.isLowResWarning == true || state.activeMicLowResWarning) {
+                        "$micText (Low-Res BT)"
+                    } else {
+                        micText
+                    },
+                )
+            },
+        )
+        Text(
+            text = "Raw 48 kHz / 24-bit PCM WAV (processed after stop)",
+            style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.padding(top = 6.dp),
+        )
+
+        state.errorMessage?.let { msg ->
+            Text(
+                text = msg,
+                color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.padding(top = 12.dp),
+            )
+        }
+
+        Spacer(Modifier.height(28.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            when (state.status) {
+                RecordingStatus.IDLE, RecordingStatus.ERROR -> {
+                    Button(
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = GoszColors.OnAirCrimson,
+                            contentColor = GoszColors.CloudWhite,
+                        ),
+                        shape = MaterialTheme.shapes.small,
+                        onClick = {
+                            if (selectedMic?.isLowResWarning == true) {
+                                showBtWarning = true
+                            } else {
+                                onStartRecording()
+                            }
+                        },
+                    ) {
+                        Text("Record")
+                    }
+                    Button(
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = GoszColors.AcidLime,
+                            contentColor = GoszColors.BaseSlate,
+                        ),
+                        shape = MaterialTheme.shapes.small,
+                        onClick = onExport,
+                    ) {
+                        Text("Export")
+                    }
+                }
+                RecordingStatus.RECORDING -> {
+                    OutlinedButton(
+                        onClick = onPause,
+                        shape = MaterialTheme.shapes.small,
+                    ) { Text("Pause") }
+                    Button(
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = GoszColors.OnAirCrimson,
+                            contentColor = GoszColors.CloudWhite,
+                        ),
+                        shape = MaterialTheme.shapes.small,
+                        onClick = onStop,
+                    ) { Text("Stop") }
+                }
+                RecordingStatus.PAUSED -> {
+                    Button(
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = GoszColors.OnAirCrimson,
+                            contentColor = GoszColors.CloudWhite,
+                        ),
+                        shape = MaterialTheme.shapes.small,
+                        onClick = onResume,
+                    ) { Text("Resume") }
+                    OutlinedButton(
+                        onClick = onStop,
+                        shape = MaterialTheme.shapes.small,
+                    ) { Text("Stop") }
+                }
+            }
+        }
+    }
+
+    if (showBtWarning) {
+        AlertDialog(
+            onDismissRequest = { showBtWarning = false },
+            title = { Text("Low-resolution Bluetooth mic") },
+            text = {
+                Text("Bluetooth microphones cap capture at 8–16 kHz mono instead of 48 kHz / 24-bit PCM. Record anyway?")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showBtWarning = false
+                        onStartRecording()
+                    },
+                ) {
+                    Text("Record Anyway")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBtWarning = false }) { Text("Cancel") }
+            },
+        )
+    }
+}
+
+@Composable
+private fun AnalogVuMeter(
+    rmsDbfs: Float,
+    peakDbfs: Float,
+    isActive: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    // Map -20..+3 VU (0 VU = -14 dBFS) to normalized [0, 1].
+    val vu = if (isActive) RecordingService.dbfsToVu(rmsDbfs) else -20f
+    val targetNorm = ((vu + 20f) / 23f).coerceIn(0f, 1f)
+    val animatedNorm by animateFloatAsState(
+        targetValue = targetNorm,
+        animationSpec = tween(durationMillis = 80),
+        label = "vu_needle",
+    )
+    val peakLit = isActive && peakDbfs >= -1.0f
+    val dialSurface = Color(0xFFFDF6E3)
+    val inkColor = Color(0xFF2B2B2B)
+    val redZoneColor = Color(0xFFD32F2F)
+    val ledOffColor = Color(0xFF5A2A2A)
+
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(12.dp),
+        color = dialSurface,
+        tonalElevation = 2.dp,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("VU  (0 VU = -14 dBFS)", style = MaterialTheme.typography.labelSmall, color = inkColor)
+                Text(
+                    text = if (peakLit) "● PEAK" else "○ PEAK",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (peakLit) redZoneColor else ledOffColor,
+                )
+            }
+            Canvas(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+            ) {
+                val pivot = Offset(size.width / 2f, size.height * 1.18f)
+                val radius = minOf(size.width * 0.44f, size.height * 1.05f)
+                val arcRectTopLeft = Offset(pivot.x - radius, pivot.y - radius)
+                val arcSize = Size(radius * 2f, radius * 2f)
+
+                // Sweep from -135 deg (left, -20 VU) to -45 deg (right, +3 VU): 90 deg total.
+                val startAngle = -135f
+                val totalSweep = 90f
+                val zeroVuFrac = 20f / 23f // 0 VU position on -20..+3 scale
+
+                drawArc(
+                    color = inkColor,
+                    startAngle = startAngle,
+                    sweepAngle = totalSweep * zeroVuFrac,
+                    useCenter = false,
+                    topLeft = arcRectTopLeft,
+                    size = arcSize,
+                    style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round),
+                )
+                drawArc(
+                    color = redZoneColor,
+                    startAngle = startAngle + totalSweep * zeroVuFrac,
+                    sweepAngle = totalSweep * (1f - zeroVuFrac),
+                    useCenter = false,
+                    topLeft = arcRectTopLeft,
+                    size = arcSize,
+                    style = Stroke(width = 4.dp.toPx(), cap = StrokeCap.Round),
+                )
+
+                // Tick marks at -20, -10, -7, -5, -3, 0, +3 VU.
+                val ticks = listOf(-20f, -10f, -7f, -5f, -3f, 0f, 3f)
+                for (tickVu in ticks) {
+                    val frac = (tickVu + 20f) / 23f
+                    val deg = startAngle + totalSweep * frac
+                    val rad = deg * (PI / 180.0)
+                    val inner = radius - 8.dp.toPx()
+                    val outer = radius + 2.dp.toPx()
+                    val tickColor = if (tickVu >= 0f) redZoneColor else inkColor
+                    drawLine(
+                        color = tickColor,
+                        start = Offset(
+                            pivot.x + (cos(rad) * inner).toFloat(),
+                            pivot.y + (sin(rad) * inner).toFloat(),
+                        ),
+                        end = Offset(
+                            pivot.x + (cos(rad) * outer).toFloat(),
+                            pivot.y + (sin(rad) * outer).toFloat(),
+                        ),
+                        strokeWidth = if (tickVu == 0f) 2.5.dp.toPx() else 1.5.dp.toPx(),
+                    )
+                }
+
+                // Needle
+                val needleDeg = startAngle + totalSweep * animatedNorm
+                val needleRad = needleDeg * (PI / 180.0)
+                val needleLen = radius - 2.dp.toPx()
+                drawLine(
+                    color = if (vu >= 0f) redZoneColor else inkColor,
+                    start = pivot,
+                    end = Offset(
+                        pivot.x + (cos(needleRad) * needleLen).toFloat(),
+                        pivot.y + (sin(needleRad) * needleLen).toFloat(),
+                    ),
+                    strokeWidth = 2.5.dp.toPx(),
+                    cap = StrokeCap.Round,
+                )
+                drawCircle(color = inkColor, radius = 5.dp.toPx(), center = pivot)
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text("-20", style = MaterialTheme.typography.labelSmall, color = inkColor)
+                Text("-10", style = MaterialTheme.typography.labelSmall, color = inkColor)
+                Text("-5", style = MaterialTheme.typography.labelSmall, color = inkColor)
+                Text("0", style = MaterialTheme.typography.labelSmall, color = redZoneColor)
+                Text("+3", style = MaterialTheme.typography.labelSmall, color = redZoneColor)
+            }
+        }
+    }
+}
+
+@Composable
+private fun LedBarVuMeter(
+    rmsDbfs: Float,
+    peakDbfs: Float,
+    isActive: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val segments = 30
+    val rmsNorm = if (isActive) RecordingService.dbfsToBarHeight(rmsDbfs) else 0f
+    val peakNorm = if (isActive) RecordingService.dbfsToBarHeight(peakDbfs) else 0f
+
+    var heldPeakNorm by remember { mutableFloatStateOf(0f) }
+    var heldPeakTimeMs by remember { mutableLongStateOf(0L) }
+
+    LaunchedEffect(isActive, peakNorm) {
+        if (!isActive) {
+            heldPeakNorm = 0f
+            heldPeakTimeMs = 0L
+        } else if (peakNorm >= heldPeakNorm) {
+            heldPeakNorm = peakNorm
+            heldPeakTimeMs = System.currentTimeMillis()
+        }
+    }
+
+    // 1.5-second hold followed by smooth decay.
+    LaunchedEffect(isActive) {
+        while (isActive) {
+            delay(50L)
+            val ageMs = System.currentTimeMillis() - heldPeakTimeMs
+            if (ageMs > 1_500L && heldPeakNorm > rmsNorm) {
+                heldPeakNorm = (heldPeakNorm - 0.03f).coerceAtLeast(rmsNorm)
+            }
+        }
+    }
+
+    val greenOn = Color(0xFF2E7D32)
+    val yellowOn = Color(0xFFF9A825)
+    val redOn = Color(0xFFD32F2F)
+    val offColor = MaterialTheme.colorScheme.surfaceVariant
+
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(22.dp),
+        ) {
+            val gap = 2.dp.toPx()
+            val segWidth = ((size.width - gap * (segments - 1)) / segments).coerceAtLeast(1f)
+            val litCount = (rmsNorm * segments).toInt().coerceIn(0, segments)
+            val peakIdx = if (heldPeakNorm > 0.02f) {
+                ((heldPeakNorm * segments).toInt() - 1).coerceIn(0, segments - 1)
+            } else {
+                -1
+            }
+
+            for (i in 0 until segments) {
+                // Segment dBFS midpoint across [-60, 0]
+                val segDbfs = -60f + ((i + 0.5f) / segments) * 60f
+                val activeColor = when {
+                    segDbfs > -3f -> redOn
+                    segDbfs > -12f -> yellowOn
+                    else -> greenOn
+                }
+                val isLit = i < litCount || i == peakIdx
+                drawRoundRect(
+                    color = if (isLit) activeColor else offColor,
+                    topLeft = Offset(i * (segWidth + gap), 0f),
+                    size = Size(segWidth, size.height),
+                    cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx()),
+                )
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text("-60", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("-36", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("-18", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("-12", style = MaterialTheme.typography.labelSmall, color = yellowOn)
+            Text("-3", style = MaterialTheme.typography.labelSmall, color = redOn)
+            Text("0 dB", style = MaterialTheme.typography.labelSmall, color = redOn)
+        }
+    }
+}
+
+@Composable
+private fun LiveWaveform(samples: List<Float>, modifier: Modifier = Modifier) {
+    val barCount = 72
+    val normalColor = GoszColors.HeritageBlue
+    val hotColor = GoszColors.AcidLime
+    val clipColor = GoszColors.OnAirCrimson
+    val idleColor = GoszColors.GraphiteHover
+
+    Canvas(modifier = modifier) {
+        val gap = 2.dp.toPx()
+        val barWidth = ((size.width - gap * (barCount - 1)) / barCount).coerceAtLeast(1f)
+        val centerY = size.height / 2f
+        val pad = barCount - samples.size
+
+        for (i in 0 until barCount) {
+            val amp = if (i < pad) 0f else samples[i - pad].coerceIn(0f, 1f)
+            val barHeight = (amp * size.height).coerceAtLeast(4.dp.toPx())
+            val color = when {
+                amp >= 0.99f -> clipColor // >= -0.5 dBFS
+                amp >= 0.90f -> hotColor  // >= -6 dBFS
+                amp > 0.02f -> normalColor
+                else -> idleColor
+            }
+            drawRoundRect(
+                color = color,
+                topLeft = Offset(i * (barWidth + gap), centerY - barHeight / 2f),
+                size = Size(barWidth, barHeight),
+                cornerRadius = CornerRadius(barWidth / 2f, barWidth / 2f),
+            )
+        }
+    }
+}
+
+private fun formatElapsed(ms: Long): String {
+    val totalSec = (ms / 1000L).coerceAtLeast(0L)
+    val h = totalSec / 3600L
+    val m = (totalSec % 3600L) / 60L
+    val s = totalSec % 60L
+    return String.format(Locale.US, "%02d:%02d:%02d", h, m, s)
+}

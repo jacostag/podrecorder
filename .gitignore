@@ -1,0 +1,38 @@
+# Local machine MCP configuration (contains explicit local binary paths)
+.agents/mcp_config.json
+.agents/context-mode.json
+.agents/*.local.*
+
+# Graphify local AST output
+graphify-out/
+*.graphify.json
+
+# Local native prebuilt AARs (downloaded from official GitHub releases)
+app/libs/*.aar
+
+# Android / Gradle
+.gradle/
+build/
+app/build/
+.cxx/
+app/.cxx/
+local.properties
+*.apk
+*.aab
+*.jks
+*.keystore
+keystore.properties
+*.iml
+.idea/
+
+# OS / Editor
+.DS_Store
+*.swp
+*.swo
+*~
+
+# Optional: ignore OpenSpec scratch/drafts only if you don't commit specs
+openspec/
+
+BOOTSTRAP.md
+AGENTS.md

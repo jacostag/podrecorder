@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="bg_base_slate">#1B1D24</color>
+    <color name="bg_card_graphite">#242731</color>
+    <color name="bg_graphite_hover">#2A2E3B</color>
+    <color name="border_muted_steel">#343846</color>
+
+    <color name="text_cloud_white">#F1F3F9</color>
+    <color name="text_cool_ash">#9CA3B8</color>
+
+    <color name="accent_acid_lime">#C4F849</color>
+    <color name="accent_electric_violet">#9E7BFF</color>
+    <color name="accent_heritage_blue">#4A90E2</color>
+    <color name="accent_on_air_crimson">#FF4F6D</color>
+</resources>
