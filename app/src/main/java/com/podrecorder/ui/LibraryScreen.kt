@@ -1,6 +1,8 @@
 package com.podrecorder.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -14,20 +16,29 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.AssistChipDefaults
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import com.podrecorder.ui.theme.GoszColors
 import java.util.Locale
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -83,12 +94,12 @@ fun LibraryScreen(
             .fillMaxSize()
             .padding(16.dp),
     ) {
-        Text("Library", style = MaterialTheme.typography.headlineSmall)
+        Text("Library", style = MaterialTheme.typography.headlineSmall, color = GoszColors.HeritageBlue)
         statusMessage?.let {
             Text(
                 text = it,
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.primary,
+                color = GoszColors.AcidLime,
                 modifier = Modifier.padding(vertical = 4.dp),
             )
         }
@@ -104,51 +115,152 @@ fun LibraryScreen(
                 modifier = Modifier.padding(top = 12.dp),
             ) {
                 items(recordings, key = { it.id }) { item ->
-                    Card(modifier = Modifier.fillMaxWidth()) {
+                    var menuExpanded by remember(item.id) { mutableStateOf(false) }
+                    val isActive = playbackState.recordingId == item.id
+                    val activeMode = if (isActive) playbackState.mode else AudioMode.RAW
+                    val chipColors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = GoszColors.HeritageBlue.copy(alpha = 0.22f),
+                        selectedLabelColor = GoszColors.HeritageBlue,
+                    )
+                    val blueOutline = BorderStroke(1.dp, GoszColors.HeritageBlue.copy(alpha = 0.7f))
+                    val blueButtonColors = ButtonDefaults.outlinedButtonColors(contentColor = GoszColors.HeritageBlue)
+
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = CardDefaults.cardColors(containerColor = GoszColors.CardGraphite),
+                        border = BorderStroke(
+                            1.dp,
+                            if (isActive) GoszColors.HeritageBlue else GoszColors.MutedSteel,
+                        ),
+                    ) {
                         Column(modifier = Modifier.padding(12.dp)) {
-                            Text(
-                                text = item.title.ifBlank { item.stem },
-                                style = MaterialTheme.typography.titleMedium,
-                            )
-                            Text(
-                                text = "${item.stem} • ${item.durationMs / 1000}s",
-                                style = MaterialTheme.typography.bodySmall,
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = item.title.ifBlank { item.stem },
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = GoszColors.CloudWhite,
+                                    )
+                                    Text(
+                                        text = "${item.stem} • ${item.durationMs / 1000}s",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = GoszColors.CoolAsh,
+                                    )
+                                }
+                                Box {
+                                    IconButton(onClick = { menuExpanded = true }) {
+                                        Text(
+                                            text = "⋮",
+                                            style = MaterialTheme.typography.titleLarge,
+                                            color = GoszColors.HeritageBlue,
+                                        )
+                                    }
+                                    DropdownMenu(
+                                        expanded = menuExpanded,
+                                        onDismissRequest = { menuExpanded = false },
+                                    ) {
+                                        DropdownMenuItem(
+                                            text = { Text("Transcribe") },
+                                            onClick = {
+                                                menuExpanded = false
+                                                onTranscribe(item)
+                                            },
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("Upload") },
+                                            onClick = {
+                                                menuExpanded = false
+                                                pendingUpload = item
+                                            },
+                                        )
+                                        HorizontalDivider()
+                                        DropdownMenuItem(
+                                            text = { Text("Chapters JSON") },
+                                            onClick = {
+                                                menuExpanded = false
+                                                onAttachChapters(item)
+                                            },
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("Attach SRT/VTT") },
+                                            onClick = {
+                                                menuExpanded = false
+                                                onAttachTranscript(item)
+                                            },
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("Cover Art") },
+                                            onClick = {
+                                                menuExpanded = false
+                                                onAttachCover(item)
+                                            },
+                                        )
+                                        HorizontalDivider()
+                                        DropdownMenuItem(
+                                            text = { Text("Delete", color = GoszColors.OnAirCrimson) },
+                                            onClick = {
+                                                menuExpanded = false
+                                                pendingDelete = item
+                                            },
+                                        )
+                                    }
+                                }
+                            }
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 modifier = Modifier.padding(vertical = 6.dp),
                             ) {
                                 AssistChip(onClick = {}, label = { Text("RAW") })
                                 if (item.processedPath != null) {
-                                    AssistChip(onClick = {}, label = { Text("ENHANCED") })
+                                    AssistChip(
+                                        onClick = {},
+                                        label = { Text("ENHANCED") },
+                                        colors = AssistChipDefaults.assistChipColors(
+                                            labelColor = GoszColors.AcidLime,
+                                        ),
+                                    )
                                 }
                                 if (item.transcriptPath != null) {
-                                    AssistChip(onClick = {}, label = { Text("TRANSCRIBED") })
+                                    AssistChip(
+                                        onClick = {},
+                                        label = { Text("TRANSCRIBED") },
+                                        colors = AssistChipDefaults.assistChipColors(
+                                            labelColor = GoszColors.HeritageBlue,
+                                        ),
+                                    )
                                 }
                                 if (item.uploadStatus != "NONE") {
                                     AssistChip(onClick = {}, label = { Text(item.uploadStatus) })
                                 }
                             }
-                            val isActive = playbackState.recordingId == item.id
-                            val activeMode = if (isActive) playbackState.mode else AudioMode.RAW
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
-                                OutlinedButton(onClick = { onTogglePlay(item) }) {
+                                OutlinedButton(
+                                    onClick = { onTogglePlay(item) },
+                                    border = blueOutline,
+                                    colors = blueButtonColors,
+                                ) {
                                     Text(if (isActive && playbackState.isPlaying) "Pause" else "Play")
                                 }
                                 FilterChip(
                                     selected = activeMode == AudioMode.RAW,
                                     onClick = { onSwitchAudioMode(item, AudioMode.RAW) },
                                     label = { Text("Raw") },
+                                    colors = chipColors,
                                 )
                                 FilterChip(
                                     selected = activeMode == AudioMode.PROCESSED,
                                     onClick = { onSwitchAudioMode(item, AudioMode.PROCESSED) },
                                     enabled = item.processedPath != null,
                                     label = { Text("Processed") },
+                                    colors = chipColors,
                                 )
                             }
                             if (isActive && playbackState.errorMessage != null) {
@@ -171,6 +283,10 @@ fun LibraryScreen(
                                         value = playbackState.positionMs.toFloat().coerceIn(0f, playbackState.durationMs.toFloat()),
                                         onValueChange = { onSeekTo(it.toInt()) },
                                         valueRange = 0f..playbackState.durationMs.toFloat(),
+                                        colors = SliderDefaults.colors(
+                                            thumbColor = GoszColors.HeritageBlue,
+                                            activeTrackColor = GoszColors.HeritageBlue,
+                                        ),
                                         modifier = Modifier
                                             .weight(1f)
                                             .padding(horizontal = 8.dp),
@@ -181,15 +297,20 @@ fun LibraryScreen(
                                     )
                                 }
                             }
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                OutlinedButton(onClick = { onProcess(item) }) { Text("Process") }
-                                OutlinedButton(onClick = { onTranscribe(item) }) { Text("Transcribe") }
-                                OutlinedButton(onClick = { onShare(item) }) { Text("Share") }
-                                OutlinedButton(onClick = { pendingUpload = item }) { Text("Upload") }
-                                TextButton(onClick = { onAttachChapters(item) }) { Text("Chapters JSON") }
-                                TextButton(onClick = { onAttachTranscript(item) }) { Text("Attach SRT/VTT") }
-                                TextButton(onClick = { onAttachCover(item) }) { Text("Cover Art") }
-                                TextButton(onClick = { pendingDelete = item }) { Text("Delete") }
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.padding(top = 6.dp),
+                            ) {
+                                OutlinedButton(
+                                    onClick = { onProcess(item) },
+                                    border = blueOutline,
+                                    colors = blueButtonColors,
+                                ) { Text("Process") }
+                                OutlinedButton(
+                                    onClick = { onShare(item) },
+                                    border = blueOutline,
+                                    colors = blueButtonColors,
+                                ) { Text("Export") }
                             }
                         }
                     }

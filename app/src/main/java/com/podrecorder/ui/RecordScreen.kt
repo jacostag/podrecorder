@@ -4,7 +4,10 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -12,13 +15,13 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -32,12 +35,17 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.podrecorder.capture.MicOption
@@ -67,6 +75,9 @@ fun RecordScreen(
 ) {
     var showBtWarning by remember { mutableStateOf(false) }
 
+    val showLiveMeters = state.status == RecordingStatus.RECORDING || state.status == RecordingStatus.PAUSED
+    val isActive = state.status == RecordingStatus.RECORDING
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -82,73 +93,83 @@ fun RecordScreen(
                 RecordingStatus.ERROR -> "Error"
             },
             style = MaterialTheme.typography.headlineMedium,
-            color = if (state.status == RecordingStatus.RECORDING) GoszColors.OnAirCrimson else GoszColors.CloudWhite,
+            color = when (state.status) {
+                RecordingStatus.RECORDING -> GoszColors.OnAirCrimson
+                RecordingStatus.PAUSED -> GoszColors.HeritageBlue
+                else -> GoszColors.CloudWhite
+            },
         )
-        Spacer(Modifier.height(10.dp))
-        Surface(
-            shape = MaterialTheme.shapes.medium,
-            color = GoszColors.CardGraphite,
-            border = BorderStroke(1.dp, GoszColors.MutedSteel),
-        ) {
-            Text(
-                text = formatElapsed(state.elapsedMs),
-                style = MaterialTheme.typography.displayMedium.copy(
-                    fontFamily = JetBrainsMonoFamily,
-                    fontWeight = FontWeight.Medium,
-                    fontFeatureSettings = "tnum",
-                ),
-                color = GoszColors.CloudWhite,
-                modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
+        if (showLiveMeters) {
+            Spacer(Modifier.height(10.dp))
+            Surface(
+                shape = MaterialTheme.shapes.medium,
+                color = GoszColors.CardGraphite,
+                border = BorderStroke(1.dp, GoszColors.HeritageBlue.copy(alpha = 0.65f)),
+            ) {
+                Text(
+                    text = formatElapsed(state.elapsedMs),
+                    style = MaterialTheme.typography.displayMedium.copy(
+                        fontFamily = JetBrainsMonoFamily,
+                        fontWeight = FontWeight.Medium,
+                        fontFeatureSettings = "tnum",
+                    ),
+                    color = GoszColors.CloudWhite,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
+                )
+            }
+            if (isActive) {
+                Text(
+                    text = if (state.isClipping) {
+                        "CLIPPING • ${String.format(Locale.US, "%.1f", state.peakDbfs)} dBFS"
+                    } else {
+                        "${String.format(Locale.US, "%.1f", state.peakDbfs)} dBFS"
+                    },
+                    color = if (state.isClipping) GoszColors.OnAirCrimson else GoszColors.HeritageBlue,
+                    style = MaterialTheme.typography.labelLarge.copy(fontFamily = JetBrainsMonoFamily),
+                    modifier = Modifier.padding(top = 6.dp),
+                )
+            }
+            Spacer(Modifier.height(16.dp))
+            when (vuMeterMode) {
+                VuMeterMode.ANALOG -> {
+                    AnalogVuMeter(
+                        rmsDbfs = if (isActive) state.rmsDbfs else -96f,
+                        peakDbfs = if (isActive) state.peakDbfs else -96f,
+                        isActive = isActive,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(116.dp),
+                    )
+                    Spacer(Modifier.height(12.dp))
+                }
+                VuMeterMode.LED_BAR -> {
+                    LedBarVuMeter(
+                        rmsDbfs = if (isActive) state.rmsDbfs else -96f,
+                        peakDbfs = if (isActive) state.peakDbfs else -96f,
+                        isActive = isActive,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(12.dp))
+                }
+                VuMeterMode.OFF -> Unit
+            }
+            LiveWaveform(
+                samples = state.waveformSamples,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(84.dp),
             )
         }
-        if (state.status == RecordingStatus.RECORDING) {
-            Text(
-                text = if (state.isClipping) {
-                    "CLIPPING • ${String.format(Locale.US, "%.1f", state.peakDbfs)} dBFS"
-                } else {
-                    "${String.format(Locale.US, "%.1f", state.peakDbfs)} dBFS"
-                },
-                color = if (state.isClipping) GoszColors.OnAirCrimson else GoszColors.CoolAsh,
-                style = MaterialTheme.typography.labelLarge.copy(fontFamily = JetBrainsMonoFamily),
-                modifier = Modifier.padding(top = 6.dp),
-            )
-        }
-        Spacer(Modifier.height(16.dp))
-        val isActive = state.status == RecordingStatus.RECORDING
-        when (vuMeterMode) {
-            VuMeterMode.ANALOG -> {
-                AnalogVuMeter(
-                    rmsDbfs = if (isActive) state.rmsDbfs else -96f,
-                    peakDbfs = if (isActive) state.peakDbfs else -96f,
-                    isActive = isActive,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(116.dp),
-                )
-                Spacer(Modifier.height(12.dp))
-            }
-            VuMeterMode.LED_BAR -> {
-                LedBarVuMeter(
-                    rmsDbfs = if (isActive) state.rmsDbfs else -96f,
-                    peakDbfs = if (isActive) state.peakDbfs else -96f,
-                    isActive = isActive,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Spacer(Modifier.height(12.dp))
-            }
-            VuMeterMode.OFF -> Unit
-        }
-        LiveWaveform(
-            samples = state.waveformSamples,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(84.dp),
-        )
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(20.dp))
 
         val micText = state.activeMicLabel.ifBlank { selectedMic?.label ?: "Default Microphone" }
         AssistChip(
             onClick = {},
+            border = BorderStroke(1.dp, GoszColors.HeritageBlue.copy(alpha = 0.7f)),
+            colors = AssistChipDefaults.assistChipColors(
+                containerColor = GoszColors.CardGraphite,
+                labelColor = GoszColors.CloudWhite,
+            ),
             label = {
                 Text(
                     if (selectedMic?.isLowResWarning == true || state.activeMicLowResWarning) {
@@ -158,11 +179,6 @@ fun RecordScreen(
                     },
                 )
             },
-        )
-        Text(
-            text = "Raw 48 kHz / 24-bit PCM WAV (processed after stop)",
-            style = MaterialTheme.typography.bodySmall,
-            modifier = Modifier.padding(top = 6.dp),
         )
 
         state.errorMessage?.let { msg ->
@@ -174,16 +190,16 @@ fun RecordScreen(
             )
         }
 
-        Spacer(Modifier.height(28.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Spacer(Modifier.height(36.dp))
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(24.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             when (state.status) {
                 RecordingStatus.IDLE, RecordingStatus.ERROR -> {
-                    Button(
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = GoszColors.OnAirCrimson,
-                            contentColor = GoszColors.CloudWhite,
-                        ),
-                        shape = MaterialTheme.shapes.small,
+                    RoundRecordButton(
+                        contentDescription = "Record",
+                        isStopShape = false,
                         onClick = {
                             if (selectedMic?.isLowResWarning == true) {
                                 showBtWarning = true
@@ -191,47 +207,31 @@ fun RecordScreen(
                                 onStartRecording()
                             }
                         },
-                    ) {
-                        Text("Record")
-                    }
-                    Button(
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = GoszColors.AcidLime,
-                            contentColor = GoszColors.BaseSlate,
-                        ),
-                        shape = MaterialTheme.shapes.small,
-                        onClick = onExport,
-                    ) {
-                        Text("Export")
-                    }
+                    )
                 }
                 RecordingStatus.RECORDING -> {
-                    OutlinedButton(
+                    SecondaryRoundButton(
+                        label = "II",
+                        contentDescription = "Pause",
                         onClick = onPause,
-                        shape = MaterialTheme.shapes.small,
-                    ) { Text("Pause") }
-                    Button(
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = GoszColors.OnAirCrimson,
-                            contentColor = GoszColors.CloudWhite,
-                        ),
-                        shape = MaterialTheme.shapes.small,
+                    )
+                    RoundRecordButton(
+                        contentDescription = "Stop",
+                        isStopShape = true,
                         onClick = onStop,
-                    ) { Text("Stop") }
+                    )
                 }
                 RecordingStatus.PAUSED -> {
-                    Button(
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = GoszColors.OnAirCrimson,
-                            contentColor = GoszColors.CloudWhite,
-                        ),
-                        shape = MaterialTheme.shapes.small,
+                    SecondaryRoundButton(
+                        label = "▶",
+                        contentDescription = "Resume",
                         onClick = onResume,
-                    ) { Text("Resume") }
-                    OutlinedButton(
+                    )
+                    RoundRecordButton(
+                        contentDescription = "Stop",
+                        isStopShape = true,
                         onClick = onStop,
-                        shape = MaterialTheme.shapes.small,
-                    ) { Text("Stop") }
+                    )
                 }
             }
         }
@@ -507,6 +507,77 @@ private fun LiveWaveform(samples: List<Float>, modifier: Modifier = Modifier) {
                 topLeft = Offset(i * (barWidth + gap), centerY - barHeight / 2f),
                 size = Size(barWidth, barHeight),
                 cornerRadius = CornerRadius(barWidth / 2f, barWidth / 2f),
+            )
+        }
+    }
+}
+
+@Composable
+private fun RoundRecordButton(
+    contentDescription: String,
+    isStopShape: Boolean,
+    onClick: () -> Unit,
+) {
+    Surface(
+        modifier = Modifier
+            .size(96.dp)
+            .clip(CircleShape)
+            .semantics {
+                this.contentDescription = contentDescription
+                this.role = Role.Button
+            }
+            .clickable(onClick = onClick),
+        shape = CircleShape,
+        color = GoszColors.CardGraphite,
+        border = BorderStroke(4.dp, GoszColors.OnAirCrimson.copy(alpha = 0.85f)),
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            if (isStopShape) {
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(GoszColors.OnAirCrimson),
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .size(72.dp)
+                        .clip(CircleShape)
+                        .background(GoszColors.OnAirCrimson),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SecondaryRoundButton(
+    label: String,
+    contentDescription: String,
+    onClick: () -> Unit,
+) {
+    Surface(
+        modifier = Modifier
+            .size(64.dp)
+            .clip(CircleShape)
+            .semantics {
+                this.contentDescription = contentDescription
+                this.role = Role.Button
+            }
+            .clickable(onClick = onClick),
+        shape = CircleShape,
+        color = GoszColors.CardGraphite,
+        border = BorderStroke(2.dp, GoszColors.HeritageBlue),
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.titleLarge.copy(
+                    fontFamily = JetBrainsMonoFamily,
+                    fontWeight = FontWeight.Bold,
+                ),
+                color = GoszColors.HeritageBlue,
             )
         }
     }

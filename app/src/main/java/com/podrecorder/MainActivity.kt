@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.DisposableEffect
@@ -70,6 +71,7 @@ import com.podrecorder.ui.AudioAbPlayer
 import com.podrecorder.ui.LibraryScreen
 import com.podrecorder.ui.RecordScreen
 import com.podrecorder.ui.SettingsScreen
+import com.podrecorder.ui.theme.GoszColors
 import com.podrecorder.ui.theme.MidnightTerminalTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -255,13 +257,24 @@ class MainActivity : ComponentActivity() {
 
                 Scaffold(
                     bottomBar = {
-                        NavigationBar {
+                        NavigationBar(
+                            containerColor = GoszColors.CardGraphite,
+                            contentColor = GoszColors.CloudWhite,
+                        ) {
+                            val navColors = NavigationBarItemDefaults.colors(
+                                selectedIconColor = GoszColors.CloudWhite,
+                                selectedTextColor = GoszColors.HeritageBlue,
+                                indicatorColor = GoszColors.HeritageBlue,
+                                unselectedIconColor = GoszColors.CoolAsh,
+                                unselectedTextColor = GoszColors.CoolAsh,
+                            )
                             AppScreen.entries.forEach { screen ->
                                 NavigationBarItem(
                                     selected = currentScreen == screen,
                                     onClick = { currentScreen = screen },
                                     label = { Text(screen.label) },
                                     icon = { Text(screen.label.take(1)) },
+                                    colors = navColors,
                                 )
                             }
                         }

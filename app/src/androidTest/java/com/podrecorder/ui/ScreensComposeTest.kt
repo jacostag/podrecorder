@@ -3,6 +3,7 @@ package com.podrecorder.ui
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -42,7 +43,9 @@ class ScreensComposeTest {
         }
         composeRule.onNodeWithText("Ready").assertIsDisplayed()
         composeRule.onNodeWithText("BT Earbuds (Low-Res BT)").assertIsDisplayed()
-        composeRule.onNodeWithText("Record").performClick()
+        composeRule.onNodeWithText("00:00:00").assertDoesNotExist()
+        composeRule.onNodeWithText("Export").assertDoesNotExist()
+        composeRule.onNodeWithContentDescription("Record").performClick()
         composeRule.onNodeWithText("Low-resolution Bluetooth mic").assertIsDisplayed()
     }
 
@@ -107,7 +110,9 @@ class ScreensComposeTest {
                 )
             }
         }
-        composeRule.onNodeWithText("80").performClick()
+        composeRule.onNodeWithText("Storage & Export").performScrollTo().performClick()
+        composeRule.onNodeWithText("80").performScrollTo().performClick()
+        composeRule.onNodeWithText("Audio Processing").performScrollTo().performClick()
         composeRule.onNodeWithText("Silence trimming (Silero VAD)").performScrollTo().assertIsDisplayed()
         assertEquals(80, latest.flameBitrateKbps)
         // Verify GPL-3.0-or-later notice is present.
