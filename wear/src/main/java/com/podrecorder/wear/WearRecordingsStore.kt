@@ -63,6 +63,13 @@ object WearRecordingsStore {
         prefs.edit().putStringSet(KEY_SENT_STEMS, updated).apply()
     }
 
+    fun replaceSentStems(context: Context, stems: Set<String>) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putStringSet(KEY_SENT_STEMS, stems.toSet())
+            .apply()
+    }
+
     fun deleteRecording(context: Context, item: WatchRecording): Boolean {
         val deleted = item.file.delete()
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)

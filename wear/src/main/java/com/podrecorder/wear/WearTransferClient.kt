@@ -23,7 +23,45 @@ object WearTransferClient {
     const val TRANSFER_PATH_PREFIX = "/podrecorder/transfer/"
     const val ACK_PATH = "/podrecorder/ack"
     const val NACK_PATH = "/podrecorder/nack"
+    const val SYNC_REQUEST_PATH = "/podrecorder/sync_request"
+    const val SYNC_RESPONSE_PATH = "/podrecorder/sync_response"
     private const val ACK_TIMEOUT_MS = 60_000L
+    private const val SYNC_TIMEOUT_MS = 5_000L
+
+    /**
+     * Asks the paired phone for the stems of all `"Wear OS"` recordings currently in its Library
+     * and replaces the watch's local `sent_stems` set. Returns true if synced with the phone.
+     */
+    suspend fun syncSentStems(context: Context): Boolean = withContext(Dispatchers.IO) {
+        val nodes = runCatching {
+            Wearable.getNodeClient(context).connectedNodes.await()
+        }.getOrNull().orEmpty()
+        val targetNode = nodes.firstOrNull { it.isNearby } ?: nodes.firstOrNull() ?: return@withContext false
+
+        val responseDeferred = CompletableDeferred<Set<String>>()
+        val messageClient = Wearable.getMessageClient(context)
+        val listener = MessageClient.OnMessageReceivedListener { event ->
+            if (event.path == SYNC_RESPONSE_PATH) {
+                val stems = event.data.toString(Charsets.UTF_8)
+                    .lineSequence()
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                    .toSet()
+                responseDeferred.complete(stems)
+            }
+        }
+        messageClient.addListener(listener)
+        try {
+            messageClient.sendMessage(targetNode.id, SYNC_REQUEST_PATH, ByteArray(0)).await()
+            val stems = withTimeoutOrNull(SYNC_TIMEOUT_MS) { responseDeferred.await() } ?: return@withContext false
+            WearRecordingsStore.replaceSentStems(context, stems)
+            true
+        } catch (_: Throwable) {
+            false
+        } finally {
+            messageClient.removeListener(listener)
+        }
+    }
 
     suspend fun sendToPhone(context: Context, item: WatchRecording): TransferResult = withContext(Dispatchers.IO) {
         val nodes = runCatching {

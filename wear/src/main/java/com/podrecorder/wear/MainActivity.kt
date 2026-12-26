@@ -97,9 +97,25 @@ private fun WearPodRecorderApp() {
     var sendingStem by remember { mutableStateOf<String?>(null) }
     var statusText by remember { mutableStateOf<String?>(null) }
     var pendingDelete by remember { mutableStateOf<WatchRecording?>(null) }
+    var pendingResend by remember { mutableStateOf<WatchRecording?>(null) }
 
     fun refreshList() {
         recordings = WearRecordingsStore.listRecordings(context)
+    }
+
+    fun startTransfer(item: WatchRecording) {
+        if (sendingStem != null) return
+        sendingStem = item.stem
+        statusText = "Sending…"
+        scope.launch {
+            statusText = when (val res = WearTransferClient.sendToPhone(context, item)) {
+                TransferResult.Sent -> "Sent"
+                TransferResult.NoPhoneConnected -> "Phone not connected"
+                is TransferResult.Failed -> "Failed: ${res.reason}"
+            }
+            sendingStem = null
+            refreshList()
+        }
     }
 
     fun dispatchService(action: String) {
@@ -129,9 +145,14 @@ private fun WearPodRecorderApp() {
         }
     }
 
-    // Keep list fresh whenever user swipes to Recordings.
+    // Keep list fresh and sync SENT badges from the phone whenever user opens Recordings.
     LaunchedEffect(pagerState.currentPage) {
-        if (pagerState.currentPage == 1) refreshList()
+        if (pagerState.currentPage == 1) {
+            refreshList()
+            if (WearTransferClient.syncSentStems(context)) {
+                refreshList()
+            }
+        }
     }
 
     Scaffold(
@@ -186,16 +207,10 @@ private fun WearPodRecorderApp() {
                         statusText = statusText,
                         onSend = { item ->
                             if (sendingStem != null) return@RecordingsScreen
-                            sendingStem = item.stem
-                            statusText = "Sending…"
-                            scope.launch {
-                                statusText = when (val res = WearTransferClient.sendToPhone(context, item)) {
-                                    TransferResult.Sent -> "Sent"
-                                    TransferResult.NoPhoneConnected -> "Phone not connected"
-                                    is TransferResult.Failed -> "Failed: ${res.reason}"
-                                }
-                                sendingStem = null
-                                refreshList()
+                            if (item.isSent) {
+                                pendingResend = item
+                            } else {
+                                startTransfer(item)
                             }
                         },
                         onDeleteRequest = { pendingDelete = it },
@@ -229,6 +244,20 @@ private fun WearPodRecorderApp() {
                         pendingDelete = null
                         statusText = "Deleted"
                         refreshList()
+                    },
+                )
+            }
+
+            pendingResend?.let { target ->
+                ConfirmActionOverlay(
+                    title = "Already on phone",
+                    subtitle = "Send another copy?",
+                    confirmLabel = "Continue",
+                    confirmColor = HeritageBlue,
+                    onCancel = { pendingResend = null },
+                    onConfirm = {
+                        pendingResend = null
+                        startTransfer(target)
                     },
                 )
             }
@@ -499,6 +528,25 @@ private fun DeleteConfirmOverlay(
     onCancel: () -> Unit,
     onConfirm: () -> Unit,
 ) {
+    ConfirmActionOverlay(
+        title = "Delete recording?",
+        subtitle = stem,
+        confirmLabel = "Delete",
+        confirmColor = OnAirCrimson,
+        onCancel = onCancel,
+        onConfirm = onConfirm,
+    )
+}
+
+@Composable
+private fun ConfirmActionOverlay(
+    title: String,
+    subtitle: String,
+    confirmLabel: String,
+    confirmColor: Color,
+    onCancel: () -> Unit,
+    onConfirm: () -> Unit,
+) {
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -511,14 +559,14 @@ private fun DeleteConfirmOverlay(
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text(
-                text = "Delete recording?",
+                text = title,
                 color = Color.White,
                 fontSize = 14.sp,
                 fontWeight = FontWeight.SemiBold,
                 textAlign = TextAlign.Center,
             )
             Text(
-                text = stem,
+                text = subtitle,
                 color = MutedText,
                 fontSize = 10.sp,
                 maxLines = 1,
@@ -538,12 +586,12 @@ private fun DeleteConfirmOverlay(
                 Button(
                     onClick = onConfirm,
                     colors = ButtonDefaults.buttonColors(
-                        backgroundColor = OnAirCrimson,
+                        backgroundColor = confirmColor,
                         contentColor = Color.White,
                     ),
                     modifier = Modifier.height(36.dp),
                 ) {
-                    Text("Delete", fontSize = 11.sp)
+                    Text(confirmLabel, fontSize = 11.sp)
                 }
             }
         }

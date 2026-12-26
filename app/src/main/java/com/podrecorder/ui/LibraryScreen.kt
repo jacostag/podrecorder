@@ -182,14 +182,6 @@ fun LibraryScreen(
             }
             .padding(16.dp),
     ) {
-        AnimatedVisibility(visible = statusMessage != null) {
-            Text(
-                text = statusMessage.orEmpty(),
-                style = MaterialTheme.typography.bodySmall,
-                color = GoszColors.AcidLime,
-                modifier = Modifier.padding(vertical = 4.dp),
-            )
-        }
         if (recordings.isEmpty()) {
             Column(
                 modifier = Modifier
@@ -509,18 +501,26 @@ fun LibraryScreen(
                                     }
                                 }
                             }
+                            val sourceTag = when {
+                                item.micLabel.equals("Wear OS", ignoreCase = true) -> "Watch" to GoszColors.HeritageBlue
+                                item.micLabel.equals("Imported", ignoreCase = true) -> "ext" to GoszColors.CoolAsh
+                                else -> null
+                            }
                             val uploadTag = when (item.uploadStatus.uppercase()) {
                                 "DRAFT" -> "Draft" to GoszColors.CoolAsh
                                 "PUBLISHED", "UPLOADED" -> "Published" to GoszColors.HeritageBlue
                                 else -> null
                             }
-                            val hasTags = hasProcessed || item.transcriptPath != null || uploadTag != null
+                            val hasTags = sourceTag != null || hasProcessed || item.transcriptPath != null || uploadTag != null
                             if (hasTags) {
                                 FlowRow(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     verticalArrangement = Arrangement.spacedBy(4.dp),
                                     modifier = Modifier.padding(top = 6.dp, bottom = 4.dp),
                                 ) {
+                                    sourceTag?.let { (label, color) ->
+                                        StatusTag(label, color)
+                                    }
                                     if (hasProcessed) {
                                         StatusTag("Enhanced", GoszColors.AcidLime)
                                     }

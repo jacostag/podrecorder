@@ -11,6 +11,8 @@
 
     <application
         android:allowBackup="false"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
         android:label="PodRecorder"
         android:supportsRtl="true"
         android:theme="@android:style/Theme.DeviceDefault">
@@ -22,6 +24,7 @@
         <activity
             android:name=".MainActivity"
             android:exported="true"
+            android:label="PodRecorder"
             android:launchMode="singleTop">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

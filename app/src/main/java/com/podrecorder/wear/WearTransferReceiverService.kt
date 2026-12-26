@@ -11,6 +11,7 @@ import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.google.android.gms.wearable.ChannelClient
+import com.google.android.gms.wearable.MessageEvent
 import com.google.android.gms.wearable.Wearable
 import com.google.android.gms.wearable.WearableListenerService
 import com.podrecorder.MainActivity
@@ -131,6 +132,29 @@ class WearTransferReceiverService : WearableListenerService() {
         nm.notify(stem.hashCode(), notif)
     }
 
+    override fun onMessageReceived(messageEvent: MessageEvent) {
+        super.onMessageReceived(messageEvent)
+        if (messageEvent.path != SYNC_REQUEST_PATH) return
+        scope.launch {
+            val db = RecordingDatabase.getInstance(this@WearTransferReceiverService)
+            val stems = db.recordingDao().getAll()
+                .filter { it.micLabel.equals("Wear OS", ignoreCase = true) }
+                .flatMap { rec ->
+                    val base = DUPLICATE_SUFFIX_REGEX.matchEntire(rec.stem)?.groupValues?.get(1) ?: rec.stem
+                    if (base != rec.stem) listOf(rec.stem, base) else listOf(rec.stem)
+                }
+                .distinct()
+            val payload = stems.joinToString("\n").toByteArray(Charsets.UTF_8)
+            runCatching {
+                Wearable.getMessageClient(this@WearTransferReceiverService)
+                    .sendMessage(messageEvent.sourceNodeId, SYNC_RESPONSE_PATH, payload)
+                    .await()
+            }.onFailure {
+                Log.w(TAG, "Failed to send $SYNC_RESPONSE_PATH", it)
+            }
+        }
+    }
+
     override fun onDestroy() {
         scope.cancel()
         super.onDestroy()
@@ -141,6 +165,9 @@ class WearTransferReceiverService : WearableListenerService() {
         const val TRANSFER_PATH_PREFIX = "/podrecorder/transfer/"
         const val ACK_PATH = "/podrecorder/ack"
         const val NACK_PATH = "/podrecorder/nack"
+        const val SYNC_REQUEST_PATH = "/podrecorder/sync_request"
+        const val SYNC_RESPONSE_PATH = "/podrecorder/sync_response"
         private const val NOTIF_CHANNEL_ID = "wear_transfer"
+        private val DUPLICATE_SUFFIX_REGEX = Regex("^(wear_\\d{8}_\\d{6})_\\d+$")
     }
 }
