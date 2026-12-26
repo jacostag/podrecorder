@@ -50,6 +50,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import com.podrecorder.BuildConfig
 import com.podrecorder.capture.MicOption
 import com.podrecorder.capture.MicTestPhase
 import com.podrecorder.data.AppSettings
@@ -661,10 +662,15 @@ fun SettingsScreen(
         if (showAbout) {
         CollapsibleSectionCard(
             title = "About",
-            summary = "GPL-3.0+ · Offline & on-device AI",
+            summary = "v${BuildConfig.VERSION_NAME} · GPL-3.0+ · Offline AI",
             expanded = if (isSearching) true else expandAbout,
             onToggle = { expandAbout = !expandAbout },
         ) {
+            Text(
+                text = "PodRecorder v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+                style = MaterialTheme.typography.titleSmall,
+                color = GoszColors.CloudWhite,
+            )
             Text(
                 text = "PodRecorder is licensed under GNU GPL v3.0+ (GPL-3.0-or-later). " +
                     "Includes FLAME (LGPL-2.0+), libebur128 (MIT), ONNX Runtime (MIT), " +

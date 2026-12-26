@@ -23,8 +23,8 @@ android {
         applicationId = "com.podrecorder"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.2.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -69,6 +69,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     compileOptions {
@@ -78,8 +79,17 @@ android {
 
     packaging {
         jniLibs {
+            // Compress native .so libs inside the APK to substantially reduce APK file size.
+            useLegacyPackaging = true
             // Only arm64-v8a and x86_64 are shipped; exclude unused ABIs so x86 libonnxruntime.so never collides.
             excludes += listOf("lib/x86/**", "lib/armeabi-v7a/**")
+        }
+        resources {
+            excludes += listOf(
+                "DebugProbesKt.bin",
+                "META-INF/*.version",
+                "META-INF/INDEX.LIST",
+            )
         }
     }
 }

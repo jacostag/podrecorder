@@ -22,3 +22,9 @@
 -dontwarn okio.**
 -dontwarn javax.annotation.**
 -dontwarn org.apache.commons.compress.**
+
+# Strip verbose/debug Android log calls in release builds
+-assumenosideeffects class android.util.Log {
+    public static int v(...);
+    public static int d(...);
+}
