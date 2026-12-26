@@ -120,3 +120,14 @@ dependencies {
     androidTestImplementation(libs.androidx.compose.ui.test.junit4)
     debugImplementation(libs.androidx.compose.ui.test.manifest)
 }
+
+tasks.matching { it.name == "assembleRelease" }.configureEach {
+    doLast {
+        val releaseDir = layout.buildDirectory.dir("outputs/apk/release").get().asFile
+        val src = releaseDir.resolve("app-release.apk")
+        val dst = releaseDir.resolve("podrecorder.apk")
+        if (src.exists()) {
+            src.copyTo(dst, overwrite = true)
+        }
+    }
+}

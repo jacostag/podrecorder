@@ -19,6 +19,28 @@ data class PostProcessResult(
     val diagnostic: String? = null,
 )
 
+data class DraftResult(
+    val titleDraft: String? = null,
+    val summaryDraft: String? = null,
+    val diagnostic: String? = null,
+)
+
+/** Strips WEBVTT/SRT headers, cue numbers, and timestamp lines, returning plain spoken text. */
+fun stripTranscriptCues(rawText: String): String {
+    val cueLine = Regex("""^\d{2}:\d{2}:\d{2}[,.]\d{3}\s+-->\s+\d{2}:\d{2}:\d{2}[,.]\d{3}.*$""")
+    return rawText
+        .lineSequence()
+        .map { it.trim() }
+        .filter { line ->
+            line.isNotEmpty() &&
+                !line.startsWith("WEBVTT") &&
+                !cueLine.matches(line) &&
+                line.toIntOrNull() == null
+        }
+        .joinToString(" ")
+        .trim()
+}
+
 /** Derives a concise suggested title (up to ~8 words / 60 chars) from a summary or transcript. */
 fun deriveTitleDraft(summary: String?, segments: List<TranscriptSegment> = emptyList()): String? {
     val source = summary?.takeIf { it.isNotBlank() }
@@ -178,6 +200,43 @@ class MlKitAiCorePostProcessor(
         }
 
         return "$proofReady • $sumReady"
+    }
+
+    /** Generates a title + summary draft directly from plain transcript text without proofreading segments. */
+    suspend fun generateDraftsFromText(fullText: String): DraftResult {
+        val trimmed = fullText.trim()
+        if (trimmed.isBlank()) return DraftResult(diagnostic = "Transcript is empty")
+        var note: String? = null
+        val summary = runCatching {
+            val client = Summarization.getClient(buildSummarizerOptions())
+            try {
+                val status = client.checkFeatureStatus().await()
+                val ready = awaitReady(
+                    status = status,
+                    download = { cb -> client.downloadFeature(cb).await() },
+                )
+                if (!ready) {
+                    note = "Summarization unavailable (${statusLabel(status)})"
+                    null
+                } else {
+                    runCatching { client.prepareInferenceEngine().await() }
+                    val req = SummarizationRequest.builder(trimmed).build()
+                    val text = client.runInference(req).await().summary.trim().ifEmpty { null }
+                    if (text == null) note = "Summarization returned empty text"
+                    text
+                }
+            } finally {
+                client.close()
+            }
+        }.getOrElse { e ->
+            note = "Summarization error (${formatError(e)})"
+            null
+        }
+        return DraftResult(
+            titleDraft = deriveTitleDraft(summary, listOf(TranscriptSegment(0L, 0L, trimmed))),
+            summaryDraft = summary,
+            diagnostic = note,
+        )
     }
 
     override suspend fun process(segments: List<TranscriptSegment>): PostProcessResult {

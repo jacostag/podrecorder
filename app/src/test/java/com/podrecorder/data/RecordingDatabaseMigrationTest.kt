@@ -55,7 +55,29 @@ class RecordingDatabaseMigrationTest {
         )
 
         val entity = RecordingEntity(stem = "ep", rawWavPath = "/tmp/ep.wav")
-        assertNull(entity.exportedAtMs)
+        assertEquals("NONE", entity.uploadStatus)
+    }
+
+    @Test
+    fun migration4To5RebuildsTableDroppingExportedAtMs() {
+        val executedSql = mutableListOf<String>()
+        val fakeDb = Proxy.newProxyInstance(
+            SupportSQLiteDatabase::class.java.classLoader,
+            arrayOf(SupportSQLiteDatabase::class.java),
+        ) { _, method, args ->
+            if (method.name == "execSQL" && args != null && args.isNotEmpty()) {
+                executedSql += args[0] as String
+            }
+            null
+        } as SupportSQLiteDatabase
+
+        assertEquals(4, RecordingDatabase.MIGRATION_4_5.startVersion)
+        assertEquals(5, RecordingDatabase.MIGRATION_4_5.endVersion)
+        RecordingDatabase.MIGRATION_4_5.migrate(fakeDb)
+        assertEquals(4, executedSql.size)
+        assertEquals(false, executedSql[0].contains("exportedAtMs"))
+        assertEquals("DROP TABLE recordings", executedSql[2])
+        assertEquals("ALTER TABLE recordings_new RENAME TO recordings", executedSql[3])
     }
 
     @Test

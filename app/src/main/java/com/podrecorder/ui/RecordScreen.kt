@@ -1,11 +1,13 @@
 package com.podrecorder.ui
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,6 +23,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -32,6 +35,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -42,12 +46,19 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.podrecorder.capture.MicCheckResult
 import com.podrecorder.capture.MicOption
 import com.podrecorder.capture.RecordingService
 import com.podrecorder.capture.RecordingState
@@ -55,7 +66,9 @@ import com.podrecorder.capture.RecordingStatus
 import com.podrecorder.data.VuMeterMode
 import com.podrecorder.ui.theme.GoszColors
 import com.podrecorder.ui.theme.JetBrainsMonoFamily
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.cos
@@ -65,18 +78,58 @@ import kotlin.math.sin
 fun RecordScreen(
     state: RecordingState,
     selectedMic: MicOption?,
-    exportLabel: String,
     vuMeterMode: VuMeterMode = VuMeterMode.OFF,
+    availableMics: List<MicOption> = emptyList(),
+    isCheckingMic: Boolean = false,
+    micCheckProgress: Float = 0f,
+    micCheckLiveDbfs: Float = -96f,
+    micCheckResult: MicCheckResult? = null,
+    headroomLabel: String = "",
+    onCheckMic: () -> Unit = {},
+    onSelectMic: (MicOption) -> Unit = {},
     onStartRecording: () -> Unit,
     onPause: () -> Unit,
     onResume: () -> Unit,
     onStop: () -> Unit,
-    onExport: () -> Unit = {},
 ) {
-    var showBtWarning by remember { mutableStateOf(false) }
-
     val showLiveMeters = state.status == RecordingStatus.RECORDING || state.status == RecordingStatus.PAUSED
     val isActive = state.status == RecordingStatus.RECORDING
+    var showBtWarning by remember { mutableStateOf(false) }
+    var showMicPicker by remember { mutableStateOf(false) }
+    var showHoldToStopHint by remember { mutableStateOf(false) }
+    var clipLatched by remember { mutableStateOf(false) }
+    var latchedPeakDbfs by remember { mutableFloatStateOf(-96f) }
+    val haptics = LocalHapticFeedback.current
+
+    LaunchedEffect(state.status) {
+        if (state.status == RecordingStatus.IDLE || state.status == RecordingStatus.ERROR) {
+            clipLatched = false
+            latchedPeakDbfs = -96f
+        }
+    }
+    LaunchedEffect(state.isClipping, state.peakDbfs) {
+        if (state.isClipping && isActive) {
+            if (!clipLatched) {
+                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+            }
+            clipLatched = true
+            if (state.peakDbfs > latchedPeakDbfs) {
+                latchedPeakDbfs = state.peakDbfs
+            }
+        }
+    }
+    LaunchedEffect(micCheckResult) {
+        if (micCheckResult != null) {
+            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        }
+    }
+
+    LaunchedEffect(showHoldToStopHint) {
+        if (showHoldToStopHint) {
+            delay(1800L)
+            showHoldToStopHint = false
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -99,7 +152,8 @@ fun RecordScreen(
                 else -> GoszColors.CloudWhite
             },
         )
-        if (showLiveMeters) {
+        AnimatedVisibility(visible = showLiveMeters) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Spacer(Modifier.height(10.dp))
             Surface(
                 shape = MaterialTheme.shapes.medium,
@@ -117,16 +171,27 @@ fun RecordScreen(
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
                 )
             }
-            if (isActive) {
+            if (isActive || clipLatched) {
+                val showClip = state.isClipping || clipLatched
+                val displayPeak = if (clipLatched && latchedPeakDbfs > state.peakDbfs) latchedPeakDbfs else state.peakDbfs
                 Text(
-                    text = if (state.isClipping) {
-                        "CLIPPING • ${String.format(Locale.US, "%.1f", state.peakDbfs)} dBFS"
+                    text = if (showClip) {
+                        "CLIP • ${String.format(Locale.US, "%.1f", displayPeak)} dBFS (tap to clear)"
                     } else {
                         "${String.format(Locale.US, "%.1f", state.peakDbfs)} dBFS"
                     },
-                    color = if (state.isClipping) GoszColors.OnAirCrimson else GoszColors.HeritageBlue,
-                    style = MaterialTheme.typography.labelLarge.copy(fontFamily = JetBrainsMonoFamily),
-                    modifier = Modifier.padding(top = 6.dp),
+                    color = if (showClip) GoszColors.OnAirCrimson else GoszColors.HeritageBlue,
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        fontFamily = JetBrainsMonoFamily,
+                        fontFeatureSettings = "tnum",
+                    ),
+                    modifier = Modifier
+                        .padding(top = 6.dp)
+                        .semantics { liveRegion = LiveRegionMode.Polite }
+                        .clickable(enabled = clipLatched) {
+                            clipLatched = false
+                            latchedPeakDbfs = -96f
+                        },
                 )
             }
             Spacer(Modifier.height(16.dp))
@@ -159,6 +224,7 @@ fun RecordScreen(
                     .fillMaxWidth()
                     .height(84.dp),
             )
+            }
         }
         Spacer(Modifier.height(20.dp))
 
@@ -173,7 +239,7 @@ fun RecordScreen(
 
         Spacer(Modifier.height(36.dp))
         Row(
-            horizontalArrangement = Arrangement.spacedBy(24.dp),
+            horizontalArrangement = Arrangement.spacedBy(36.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             when (state.status) {
@@ -191,35 +257,133 @@ fun RecordScreen(
                     )
                 }
                 RecordingStatus.RECORDING -> {
+                    RoundRecordButton(
+                        contentDescription = "Stop (hold to stop)",
+                        isStopShape = true,
+                        holdToTrigger = true,
+                        onEarlyRelease = { showHoldToStopHint = true },
+                        onClick = onStop,
+                    )
                     SecondaryRoundButton(
                         label = "II",
                         contentDescription = "Pause",
-                        onClick = onPause,
-                    )
-                    RoundRecordButton(
-                        contentDescription = "Stop",
-                        isStopShape = true,
-                        onClick = onStop,
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onPause()
+                        },
                     )
                 }
                 RecordingStatus.PAUSED -> {
+                    RoundRecordButton(
+                        contentDescription = "Stop (hold to stop)",
+                        isStopShape = true,
+                        holdToTrigger = true,
+                        onEarlyRelease = { showHoldToStopHint = true },
+                        onClick = onStop,
+                    )
                     SecondaryRoundButton(
                         label = "▶",
                         contentDescription = "Resume",
-                        onClick = onResume,
-                    )
-                    RoundRecordButton(
-                        contentDescription = "Stop",
-                        isStopShape = true,
-                        onClick = onStop,
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onResume()
+                        },
                     )
                 }
             }
         }
+        AnimatedVisibility(visible = showHoldToStopHint && showLiveMeters) {
+            Text(
+                text = "Hold to stop",
+                style = MaterialTheme.typography.labelSmall,
+                color = GoszColors.CoolAsh,
+                modifier = Modifier.padding(top = 10.dp),
+            )
+        }
         Spacer(Modifier.weight(1f))
+        if (!showLiveMeters) {
+            if (headroomLabel.isNotBlank()) {
+                Text(
+                    text = headroomLabel,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = JetBrainsMonoFamily,
+                        fontFeatureSettings = "tnum",
+                    ),
+                    color = GoszColors.CoolAsh,
+                    modifier = Modifier.padding(bottom = 8.dp),
+                )
+            }
+            if (isCheckingMic) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.padding(bottom = 10.dp),
+                ) {
+                    Text(
+                        text = "Checking room... ${String.format(Locale.US, "%.1f", micCheckLiveDbfs)} dBFS",
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontFamily = JetBrainsMonoFamily,
+                            fontFeatureSettings = "tnum",
+                        ),
+                        color = GoszColors.HeritageBlue,
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    )
+                    LinearProgressIndicator(
+                        progress = { micCheckProgress.coerceIn(0f, 1f) },
+                        color = GoszColors.HeritageBlue,
+                        trackColor = GoszColors.MutedSteel,
+                        modifier = Modifier.fillMaxWidth(0.55f),
+                    )
+                }
+            } else {
+                micCheckResult?.let { res ->
+                    val color = when {
+                        res.isClipping -> GoszColors.OnAirCrimson
+                        res.rmsDbfs > -42f -> GoszColors.ElectricViolet
+                        else -> GoszColors.AcidLime
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = color.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, color.copy(alpha = 0.55f)),
+                        modifier = Modifier.padding(bottom = 10.dp),
+                    ) {
+                        Text(
+                            text = "${res.verdict} (${String.format(Locale.US, "%.0f", res.rmsDbfs)} dBFS)",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = JetBrainsMonoFamily,
+                                fontFeatureSettings = "tnum",
+                            ),
+                            color = color,
+                            modifier = Modifier
+                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                                .semantics { liveRegion = LiveRegionMode.Polite },
+                        )
+                    }
+                }
+            }
+            AssistChip(
+                onClick = onCheckMic,
+                border = BorderStroke(1.dp, GoszColors.ElectricViolet.copy(alpha = 0.65f)),
+                colors = AssistChipDefaults.assistChipColors(
+                    containerColor = GoszColors.CardGraphite,
+                    labelColor = GoszColors.CloudWhite,
+                ),
+                label = { Text(if (isCheckingMic) "Cancel Check" else "Check Mic") },
+            )
+            Spacer(Modifier.height(6.dp))
+        }
         val micText = state.activeMicLabel.ifBlank { selectedMic?.label ?: "Default Microphone" }
+        val canPickMic = !showLiveMeters && availableMics.isNotEmpty()
         AssistChip(
-            onClick = {},
+            onClick = { if (canPickMic) showMicPicker = true },
+            modifier = Modifier.semantics {
+                contentDescription = if (canPickMic) {
+                    "Microphone: $micText, tap to change"
+                } else {
+                    "Microphone: $micText"
+                }
+            },
             border = BorderStroke(1.dp, GoszColors.HeritageBlue.copy(alpha = 0.7f)),
             colors = AssistChipDefaults.assistChipColors(
                 containerColor = GoszColors.CardGraphite,
@@ -233,6 +397,40 @@ fun RecordScreen(
                         micText
                     },
                 )
+            },
+        )
+    }
+
+    if (showMicPicker) {
+        AlertDialog(
+            onDismissRequest = { showMicPicker = false },
+            title = { Text("Select Microphone") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    availableMics.forEach { mic ->
+                        val isSelected = mic.id == selectedMic?.id
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = if (isSelected) GoszColors.HeritageBlue.copy(alpha = 0.2f) else Color.Transparent,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    onSelectMic(mic)
+                                    showMicPicker = false
+                                },
+                        ) {
+                            Text(
+                                text = if (mic.isLowResWarning) "${mic.label} (Low-Res BT)" else mic.label,
+                                color = if (isSelected) GoszColors.HeritageBlue else GoszColors.CloudWhite,
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showMicPicker = false }) { Text("Close") }
             },
         )
     }
@@ -516,22 +714,80 @@ private fun LiveWaveform(samples: List<Float>, modifier: Modifier = Modifier) {
 private fun RoundRecordButton(
     contentDescription: String,
     isStopShape: Boolean,
+    holdToTrigger: Boolean = false,
+    holdDurationMs: Long = 600L,
+    onEarlyRelease: () -> Unit = {},
     onClick: () -> Unit,
 ) {
-    Surface(
-        modifier = Modifier
-            .size(96.dp)
-            .clip(CircleShape)
-            .semantics {
-                this.contentDescription = contentDescription
-                this.role = Role.Button
+    val haptics = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+    var holdProgress by remember { mutableFloatStateOf(0f) }
+
+    val baseModifier = Modifier
+        .size(96.dp)
+        .clip(CircleShape)
+        .semantics {
+            this.contentDescription = contentDescription
+            this.role = Role.Button
+            if (holdToTrigger) {
+                onClick {
+                    onClick()
+                    true
+                }
             }
-            .clickable(onClick = onClick),
+        }
+    val interactiveModifier = if (holdToTrigger) {
+        baseModifier.pointerInput(holdDurationMs) {
+            detectTapGestures(
+                onPress = {
+                    var completed = false
+                    val progressJob: Job = scope.launch {
+                        val stepMs = 16L
+                        var elapsed = 0L
+                        while (elapsed < holdDurationMs) {
+                            delay(stepMs)
+                            elapsed += stepMs
+                            holdProgress = (elapsed.toFloat() / holdDurationMs).coerceIn(0f, 1f)
+                        }
+                        completed = true
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onClick()
+                    }
+                    tryAwaitRelease()
+                    progressJob.cancel()
+                    holdProgress = 0f
+                    if (!completed) onEarlyRelease()
+                },
+            )
+        }
+    } else {
+        baseModifier.clickable {
+            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+            onClick()
+        }
+    }
+
+    Surface(
+        modifier = interactiveModifier,
         shape = CircleShape,
         color = GoszColors.CardGraphite,
         border = BorderStroke(4.dp, GoszColors.OnAirCrimson.copy(alpha = 0.85f)),
     ) {
         Box(contentAlignment = Alignment.Center) {
+            if (holdToTrigger && holdProgress > 0f) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val strokeWidth = 4.dp.toPx()
+                    drawArc(
+                        color = GoszColors.AcidLime,
+                        startAngle = -90f,
+                        sweepAngle = 360f * holdProgress,
+                        useCenter = false,
+                        topLeft = Offset(strokeWidth / 2f, strokeWidth / 2f),
+                        size = Size(size.width - strokeWidth, size.height - strokeWidth),
+                        style = Stroke(width = strokeWidth, cap = StrokeCap.Round),
+                    )
+                }
+            }
             if (isStopShape) {
                 Box(
                     modifier = Modifier

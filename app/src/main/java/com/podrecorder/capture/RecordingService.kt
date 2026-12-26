@@ -180,7 +180,9 @@ class RecordingService : Service() {
         val category = device?.let { MicrophoneSelector.classifyDeviceType(it.type) } ?: MicCategory.INTERNAL
         selectedDeviceId = device?.id
         selectedIsExternal = category == MicCategory.USB_OR_WIRED || category == MicCategory.BLUETOOTH
-        val micLabel = device?.productName?.toString()?.takeIf { it.isNotBlank() } ?: "Default Microphone"
+        val micLabel = micSelector.listInputDevices().firstOrNull { it.id == device?.id }?.label
+            ?: device?.productName?.toString()?.takeIf { it.isNotBlank() }
+            ?: "Default Microphone"
         val lowRes = MicrophoneSelector.isLowResCategory(category)
 
         val file = File(outputDir, buildFileName(slug))

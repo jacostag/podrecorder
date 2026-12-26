@@ -34,7 +34,6 @@ data class RecordingEntity(
     val coverPath: String? = null,
     val titleDraft: String? = null,
     val summaryDraft: String? = null,
-    val exportedAtMs: Long? = null,
     val uploadStatus: String = "NONE",
     val createdAtMs: Long = System.currentTimeMillis(),
 )
@@ -54,7 +53,7 @@ interface RecordingDao {
     suspend fun delete(recording: RecordingEntity)
 }
 
-@Database(entities = [RecordingEntity::class], version = 4, exportSchema = false)
+@Database(entities = [RecordingEntity::class], version = 5, exportSchema = false)
 abstract class RecordingDatabase : RoomDatabase() {
     abstract fun recordingDao(): RecordingDao
 
@@ -123,6 +122,54 @@ abstract class RecordingDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS recordings_new (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        stem TEXT NOT NULL,
+                        rawWavPath TEXT NOT NULL,
+                        processedPath TEXT,
+                        exportFormat TEXT NOT NULL,
+                        bitrateKbps INTEGER,
+                        durationMs INTEGER NOT NULL,
+                        micLabel TEXT NOT NULL,
+                        transcriptPath TEXT,
+                        title TEXT NOT NULL,
+                        description TEXT NOT NULL,
+                        season INTEGER,
+                        episode INTEGER,
+                        author TEXT NOT NULL,
+                        coverPath TEXT,
+                        titleDraft TEXT,
+                        summaryDraft TEXT,
+                        uploadStatus TEXT NOT NULL,
+                        createdAtMs INTEGER NOT NULL
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    """
+                    INSERT INTO recordings_new (
+                        id, stem, rawWavPath, processedPath, exportFormat, bitrateKbps,
+                        durationMs, micLabel, transcriptPath, title, description,
+                        season, episode, author, coverPath, titleDraft, summaryDraft,
+                        uploadStatus, createdAtMs
+                    )
+                    SELECT
+                        id, stem, rawWavPath, processedPath, exportFormat, bitrateKbps,
+                        durationMs, micLabel, transcriptPath, title, description,
+                        season, episode, author, coverPath, titleDraft, summaryDraft,
+                        uploadStatus, createdAtMs
+                    FROM recordings
+                    """.trimIndent(),
+                )
+                db.execSQL("DROP TABLE recordings")
+                db.execSQL("ALTER TABLE recordings_new RENAME TO recordings")
+            }
+        }
+
         @Volatile
         private var instance: RecordingDatabase? = null
 
@@ -132,7 +179,7 @@ abstract class RecordingDatabase : RoomDatabase() {
                     context.applicationContext,
                     RecordingDatabase::class.java,
                     "podrecorder.db",
-                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4).build().also { instance = it }
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5).build().also { instance = it }
             }
     }
 }

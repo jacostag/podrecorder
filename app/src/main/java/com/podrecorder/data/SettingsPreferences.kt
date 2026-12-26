@@ -94,6 +94,7 @@ data class AppSettings(
     val castopodPodcastId: String = "",
     val kutpodBaseUrl: String = "",
     val exportFolderUri: String? = null,
+    val swipeHintDismissed: Boolean = false,
 )
 
 class SettingsPreferences(private val dataStore: DataStore<Preferences>) {
@@ -135,6 +136,7 @@ class SettingsPreferences(private val dataStore: DataStore<Preferences>) {
             prefs[Keys.KUTPOD_BASE_URL] = next.kutpodBaseUrl
             if (next.exportFolderUri != null) prefs[Keys.EXPORT_FOLDER_URI] = next.exportFolderUri
             else prefs.remove(Keys.EXPORT_FOLDER_URI)
+            prefs[Keys.SWIPE_HINT_DISMISSED] = next.swipeHintDismissed
         }
     }
 
@@ -165,6 +167,7 @@ class SettingsPreferences(private val dataStore: DataStore<Preferences>) {
         castopodPodcastId = prefs[Keys.CASTOPOD_PODCAST_ID] ?: "",
         kutpodBaseUrl = prefs[Keys.KUTPOD_BASE_URL] ?: "",
         exportFolderUri = prefs[Keys.EXPORT_FOLDER_URI],
+        swipeHintDismissed = prefs[Keys.SWIPE_HINT_DISMISSED] ?: false,
     )
 
     companion object {
@@ -228,6 +231,7 @@ class SettingsPreferences(private val dataStore: DataStore<Preferences>) {
         val CASTOPOD_PODCAST_ID = stringPreferencesKey("castopod_podcast_id")
         val KUTPOD_BASE_URL = stringPreferencesKey("kutpod_base_url")
         val EXPORT_FOLDER_URI = stringPreferencesKey("export_folder_uri")
+        val SWIPE_HINT_DISMISSED = booleanPreferencesKey("swipe_hint_dismissed")
 
         val allNames: Set<String> = setOf(
             EXPORT_FORMAT, FLAME_BITRATE_KBPS, PREFERRED_MIC_ID,
@@ -238,7 +242,7 @@ class SettingsPreferences(private val dataStore: DataStore<Preferences>) {
             TRANSCRIPTION_LANGUAGE, TRANSCRIPT_FORMAT_MODE, ENABLE_AICORE_CLEANUP,
             SERVERS_JSON, DEFAULT_SERVER_ID,
             CASTOPOD_BASE_URL, CASTOPOD_PODCAST_ID,
-            KUTPOD_BASE_URL, EXPORT_FOLDER_URI,
+            KUTPOD_BASE_URL, EXPORT_FOLDER_URI, SWIPE_HINT_DISMISSED,
         ).map { it.name }.toSet()
     }
 }

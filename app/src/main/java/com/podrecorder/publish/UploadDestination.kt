@@ -1,5 +1,9 @@
 package com.podrecorder.publish
 
+import okhttp3.MediaType
+import okhttp3.RequestBody
+import okio.BufferedSink
+import okio.source
 import java.io.File
 
 enum class PodcastField {
@@ -34,6 +38,36 @@ interface UploadDestination {
     val displayName: String
     val supportedFields: Set<PodcastField>
     suspend fun upload(request: EpisodeUploadRequest): UploadResult
+    suspend fun upload(request: EpisodeUploadRequest, onProgress: ((Int) -> Unit)?): UploadResult =
+        upload(request)
+}
+
+internal fun countingFileBody(
+    file: File,
+    mediaType: MediaType,
+    onProgress: ((Int) -> Unit)?,
+): RequestBody = object : RequestBody() {
+    override fun contentType(): MediaType = mediaType
+    override fun contentLength(): Long = file.length()
+    override fun writeTo(sink: BufferedSink) {
+        val total = file.length().coerceAtLeast(1L)
+        var written = 0L
+        var lastPct = -1
+        file.source().use { source ->
+            val buf = okio.Buffer()
+            while (true) {
+                val read = source.read(buf, 32L * 1024L)
+                if (read == -1L) break
+                sink.write(buf, read)
+                written += read
+                val pct = ((written * 100L) / total).toInt().coerceIn(0, 100)
+                if (pct != lastPct) {
+                    lastPct = pct
+                    onProgress?.invoke(pct)
+                }
+            }
+        }
+    }
 }
 
 internal fun guessAudioMime(file: File): String =

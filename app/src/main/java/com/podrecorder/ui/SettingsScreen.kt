@@ -1,5 +1,6 @@
 package com.podrecorder.ui
 
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
@@ -11,6 +12,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -45,6 +47,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.podrecorder.capture.MicOption
@@ -91,10 +94,13 @@ fun SettingsScreen(
     onDeleteTranscriptionModel: () -> Unit,
     denoiserStatusMessage: String? = null,
     geminiNanoStatusMessage: String? = null,
+    storageUsage: com.podrecorder.data.AppStorage.StorageUsage = com.podrecorder.data.AppStorage.StorageUsage(),
+    onCleanupRawWavs: () -> Unit = {},
     onPrepareGeminiNano: () -> Unit = {},
 ) {
     var editingServer by remember { mutableStateOf<ServerConfig?>(null) }
     var showServerDialog by remember { mutableStateOf(false) }
+    var showCleanupConfirm by remember { mutableStateOf(false) }
     var denoiserUrl by remember {
         mutableStateOf(com.podrecorder.processing.DeepFilterNet3ModelManager.OFFICIAL_ONNX_URL)
     }
@@ -106,6 +112,20 @@ fun SettingsScreen(
     var expandStorage by remember { mutableStateOf(false) }
     var expandServers by remember { mutableStateOf(false) }
     var expandAbout by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
+    val normalizedQuery = searchQuery.trim().lowercase()
+    val isSearching = normalizedQuery.isNotEmpty()
+    fun matchesSection(key: String): Boolean {
+        if (!isSearching) return true
+        return settingsSearchIndex[key]?.contains(normalizedQuery) == true
+    }
+    val showRecording = matchesSection("recording")
+    val showProcessing = matchesSection("processing")
+    val showTranscription = matchesSection("transcription")
+    val showStorage = matchesSection("storage")
+    val showServers = matchesSection("servers")
+    val showAbout = matchesSection("about")
+    val hasSearchMatches = showRecording || showProcessing || showTranscription || showStorage || showServers || showAbout
 
     val blueChipColors = FilterChipDefaults.filterChipColors(
         selectedContainerColor = GoszColors.HeritageBlue.copy(alpha = 0.22f),
@@ -121,18 +141,56 @@ fun SettingsScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text("Settings", style = MaterialTheme.typography.headlineSmall, color = GoszColors.HeritageBlue)
+        OutlinedTextField(
+            value = searchQuery,
+            onValueChange = { searchQuery = it },
+            placeholder = { Text("Search settings") },
+            singleLine = true,
+            trailingIcon = {
+                if (searchQuery.isNotEmpty()) {
+                    TextButton(onClick = { searchQuery = "" }) {
+                        Text("×", color = GoszColors.CoolAsh, style = MaterialTheme.typography.titleMedium)
+                    }
+                }
+            },
+            modifier = Modifier.fillMaxWidth(),
+        )
+        if (!hasSearchMatches) {
+            Text(
+                text = "No settings match \"$searchQuery\"",
+                style = MaterialTheme.typography.bodyMedium,
+                color = GoszColors.CoolAsh,
+                modifier = Modifier.padding(vertical = 12.dp),
+            )
+        }
+        val activeMicName = availableMics.firstOrNull { it.id.toString() == settings.preferredMicId }?.label ?: "Default mic"
+        val recordingSummary = "$activeMicName · ${VuMeterMode.fromStorage(settings.vuMeterMode).label}"
+        val processingSummary = buildString {
+            append(if (settings.exportFormat == "FLAME_MP3") "MP3 ${settings.flameBitrateKbps}k" else "WAV")
+            if (settings.enableLoudnessNorm) append(" · ${settings.targetLufs} LUFS")
+            if (settings.enableDenoiser) append(" · Denoise")
+        }
+        val transcriptionSummary = "${selectedPreset.label} · ${settings.transcriptionLanguage.uppercase()}"
+        val storageSummary = "${formatMb(storageUsage.totalBytes)} used"
+        val defaultServerName = settings.servers.firstOrNull { it.id == settings.defaultServerId }?.name
+        val serversSummary = when {
+            settings.servers.isEmpty() -> "None configured"
+            defaultServerName != null -> "${settings.servers.size} configured · $defaultServerName"
+            else -> "${settings.servers.size} configured"
+        }
 
+        if (showRecording) {
         CollapsibleSectionCard(
             title = "Recording & Mic",
-            expanded = expandRecording,
+            summary = recordingSummary,
+            expanded = if (isSearching) true else expandRecording,
             onToggle = { expandRecording = !expandRecording },
         ) {
             Text("Microphone", style = MaterialTheme.typography.titleSmall, color = GoszColors.CloudWhite)
             availableMics.forEach { mic ->
                 val label = if (mic.isLowResWarning) "${mic.label} (Low-Res BT)" else mic.label
                 val isTestingThis = testingMicId == mic.id
-                Column(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.fillMaxWidth().animateContentSize()) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -195,10 +253,13 @@ fun SettingsScreen(
                 onUpdateSettings { it.copy(keepScreenOnWhileRecording = v) }
             }
         }
+        }
 
+        if (showProcessing) {
         CollapsibleSectionCard(
             title = "Audio Processing",
-            expanded = expandProcessing,
+            summary = processingSummary,
+            expanded = if (isSearching) true else expandProcessing,
             onToggle = { expandProcessing = !expandProcessing },
         ) {
             ToggleRow("High-pass filter (80 Hz)", settings.enableHighPass) { v ->
@@ -286,10 +347,13 @@ fun SettingsScreen(
                 Text(text = msg, style = MaterialTheme.typography.bodySmall, color = GoszColors.AcidLime)
             }
         }
+        }
 
+        if (showTranscription) {
         CollapsibleSectionCard(
             title = "Transcription & AI Models",
-            expanded = expandTranscription,
+            summary = transcriptionSummary,
+            expanded = if (isSearching) true else expandTranscription,
             onToggle = { expandTranscription = !expandTranscription },
         ) {
             @OptIn(ExperimentalLayoutApi::class)
@@ -398,10 +462,13 @@ fun SettingsScreen(
                 Text(text = msg, style = MaterialTheme.typography.bodySmall, color = GoszColors.AcidLime)
             }
         }
+        }
 
+        if (showStorage) {
         CollapsibleSectionCard(
             title = "Storage & Export",
-            expanded = expandStorage,
+            summary = storageSummary,
+            expanded = if (isSearching) true else expandStorage,
             onToggle = { expandStorage = !expandStorage },
         ) {
             Text("Export Format", style = MaterialTheme.typography.titleSmall, color = GoszColors.CloudWhite)
@@ -435,29 +502,71 @@ fun SettingsScreen(
             HorizontalDivider(color = GoszColors.MutedSteel)
             Text("Export Folder", style = MaterialTheme.typography.titleSmall, color = GoszColors.CloudWhite)
             Text(
-                text = if (settings.exportFolderUri.isNullOrBlank()) {
-                    "Default: Downloads/PodRecorder/ (raw, processed, transcripts, metadata)"
-                } else {
-                    "Custom folder selected (SAF synced)"
-                },
+                text = formatExportFolderLabel(settings.exportFolderUri),
                 style = MaterialTheme.typography.bodySmall,
                 color = GoszColors.CoolAsh,
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 OutlinedButton(
                     onClick = onChooseExportFolder,
                     border = blueOutline,
                     colors = blueButtonColors,
                 ) { Text("Choose Folder") }
                 if (!settings.exportFolderUri.isNullOrBlank()) {
-                    OutlinedButton(onClick = onResetExportFolder) { Text("Reset to Downloads") }
+                    OutlinedButton(onClick = onResetExportFolder) {
+                        Text(
+                            text = "Reset to Downloads",
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        )
+                    }
                 }
             }
+            HorizontalDivider(color = GoszColors.MutedSteel)
+            Text("Storage Usage", style = MaterialTheme.typography.titleSmall, color = GoszColors.CloudWhite)
+            Text(
+                text = "Raw: ${formatMb(storageUsage.rawBytes)} • Processed: ${formatMb(storageUsage.processedBytes)}\n" +
+                    "Transcripts: ${formatMb(storageUsage.transcriptsBytes)} • Models: ${formatMb(storageUsage.modelsBytes)}\n" +
+                    "Total: ${formatMb(storageUsage.totalBytes)}",
+                style = MaterialTheme.typography.bodySmall,
+                color = GoszColors.CoolAsh,
+            )
+            OutlinedButton(
+                onClick = { showCleanupConfirm = true },
+                border = BorderStroke(1.dp, GoszColors.OnAirCrimson.copy(alpha = 0.7f)),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = GoszColors.OnAirCrimson),
+            ) { Text("Delete old raw WAVs (keep processed)") }
         }
 
+        if (showCleanupConfirm) {
+            AlertDialog(
+                onDismissRequest = { showCleanupConfirm = false },
+                title = { Text("Delete raw WAVs?") },
+                text = {
+                    Text("Deletes raw .wav files only for recordings that already have a valid processed file. Unprocessed recordings stay untouched.")
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            onCleanupRawWavs()
+                            showCleanupConfirm = false
+                        },
+                    ) { Text("Delete", color = GoszColors.OnAirCrimson) }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showCleanupConfirm = false }) { Text("Cancel") }
+                },
+            )
+        }
+        }
+
+        if (showServers) {
         CollapsibleSectionCard(
             title = "Servers",
-            expanded = expandServers,
+            summary = serversSummary,
+            expanded = if (isSearching) true else expandServers,
             onToggle = { expandServers = !expandServers },
         ) {
             Row(
@@ -547,10 +656,13 @@ fun SettingsScreen(
                 },
             )
         }
+        }
 
+        if (showAbout) {
         CollapsibleSectionCard(
             title = "About",
-            expanded = expandAbout,
+            summary = "GPL-3.0+ · Offline & on-device AI",
+            expanded = if (isSearching) true else expandAbout,
             onToggle = { expandAbout = !expandAbout },
         ) {
             Text(
@@ -562,6 +674,7 @@ fun SettingsScreen(
                 style = MaterialTheme.typography.bodySmall,
                 color = GoszColors.CoolAsh,
             )
+        }
         }
     }
 }
@@ -677,6 +790,7 @@ private fun ServerEditorDialog(
 @Composable
 private fun CollapsibleSectionCard(
     title: String,
+    summary: String? = null,
     expanded: Boolean,
     onToggle: () -> Unit,
     content: @Composable ColumnScope.() -> Unit,
@@ -689,20 +803,39 @@ private fun CollapsibleSectionCard(
             if (expanded) GoszColors.HeritageBlue.copy(alpha = 0.65f) else GoszColors.MutedSteel,
         ),
     ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.fillMaxWidth().animateContentSize()) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .semantics { stateDescription = if (expanded) "Expanded" else "Collapsed" }
                     .clickable(onClick = onToggle)
                     .padding(horizontal = 16.dp, vertical = 14.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = GoszColors.HeritageBlue,
-                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    SectionHeaderIcon(title = title, tint = GoszColors.HeritageBlue)
+                    Column {
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = GoszColors.HeritageBlue,
+                        )
+                        if (!expanded && !summary.isNullOrBlank()) {
+                            Text(
+                                text = summary,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = GoszColors.CoolAsh,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
                 Text(
                     text = if (expanded) "▾" else "▸",
                     style = MaterialTheme.typography.titleMedium,
@@ -717,6 +850,51 @@ private fun CollapsibleSectionCard(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     content = content,
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SectionHeaderIcon(title: String, tint: Color) {
+    Canvas(modifier = Modifier.size(18.dp)) {
+        val w = size.width
+        val h = size.height
+        val stroke = w * 0.095f
+        val st = androidx.compose.ui.graphics.drawscope.Stroke(width = stroke, cap = StrokeCap.Round)
+        when {
+            title.startsWith("Recording") -> {
+                drawRoundRect(color = tint, topLeft = Offset(w * 0.34f, h * 0.08f), size = androidx.compose.ui.geometry.Size(w * 0.32f, h * 0.48f), cornerRadius = androidx.compose.ui.geometry.CornerRadius(w * 0.16f, w * 0.16f), style = st)
+                drawArc(color = tint, startAngle = 0f, sweepAngle = 180f, useCenter = false, topLeft = Offset(w * 0.2f, h * 0.28f), size = androidx.compose.ui.geometry.Size(w * 0.6f, h * 0.42f), style = st)
+                drawLine(color = tint, start = Offset(w * 0.5f, h * 0.7f), end = Offset(w * 0.5f, h * 0.92f), strokeWidth = stroke, cap = StrokeCap.Round)
+            }
+            title.startsWith("Audio") -> {
+                listOf(0.22f to 0.36f, 0.5f to 0.66f, 0.78f to 0.44f).forEach { (xf, yf) ->
+                    drawLine(color = tint, start = Offset(w * xf, h * 0.12f), end = Offset(w * xf, h * 0.88f), strokeWidth = stroke, cap = StrokeCap.Round)
+                    drawCircle(color = tint, radius = w * 0.11f, center = Offset(w * xf, h * yf))
+                }
+            }
+            title.startsWith("Transcription") -> {
+                drawLine(color = tint, start = Offset(w * 0.16f, h * 0.28f), end = Offset(w * 0.84f, h * 0.28f), strokeWidth = stroke, cap = StrokeCap.Round)
+                drawLine(color = tint, start = Offset(w * 0.16f, h * 0.52f), end = Offset(w * 0.68f, h * 0.52f), strokeWidth = stroke, cap = StrokeCap.Round)
+                drawLine(color = tint, start = Offset(w * 0.16f, h * 0.76f), end = Offset(w * 0.52f, h * 0.76f), strokeWidth = stroke, cap = StrokeCap.Round)
+                drawCircle(color = GoszColors.ElectricViolet, radius = w * 0.1f, center = Offset(w * 0.78f, h * 0.74f))
+            }
+            title.startsWith("Storage") -> {
+                drawRoundRect(color = tint, topLeft = Offset(w * 0.12f, h * 0.24f), size = androidx.compose.ui.geometry.Size(w * 0.76f, h * 0.58f), cornerRadius = androidx.compose.ui.geometry.CornerRadius(w * 0.08f, w * 0.08f), style = st)
+                drawLine(color = tint, start = Offset(w * 0.14f, h * 0.24f), end = Offset(w * 0.38f, h * 0.14f), strokeWidth = stroke, cap = StrokeCap.Round)
+                drawLine(color = tint, start = Offset(w * 0.38f, h * 0.14f), end = Offset(w * 0.52f, h * 0.24f), strokeWidth = stroke, cap = StrokeCap.Round)
+            }
+            title.startsWith("Servers") -> {
+                drawRoundRect(color = tint, topLeft = Offset(w * 0.14f, h * 0.16f), size = androidx.compose.ui.geometry.Size(w * 0.72f, h * 0.28f), cornerRadius = androidx.compose.ui.geometry.CornerRadius(w * 0.06f, w * 0.06f), style = st)
+                drawRoundRect(color = tint, topLeft = Offset(w * 0.14f, h * 0.56f), size = androidx.compose.ui.geometry.Size(w * 0.72f, h * 0.28f), cornerRadius = androidx.compose.ui.geometry.CornerRadius(w * 0.06f, w * 0.06f), style = st)
+                drawCircle(color = tint, radius = w * 0.06f, center = Offset(w * 0.30f, h * 0.30f))
+                drawCircle(color = tint, radius = w * 0.06f, center = Offset(w * 0.30f, h * 0.70f))
+            }
+            else -> {
+                drawCircle(color = tint, radius = w * 0.40f, center = Offset(w * 0.5f, h * 0.5f), style = st)
+                drawCircle(color = tint, radius = w * 0.06f, center = Offset(w * 0.5f, h * 0.30f))
+                drawLine(color = tint, start = Offset(w * 0.5f, h * 0.46f), end = Offset(w * 0.5f, h * 0.72f), strokeWidth = stroke, cap = StrokeCap.Round)
             }
         }
     }
@@ -762,3 +940,27 @@ private fun TrashIcon(tint: Color) {
         drawLine(color = tint, start = Offset(w * 0.57f, h * 0.40f), end = Offset(w * 0.57f, h * 0.72f), strokeWidth = stroke * 0.8f, cap = StrokeCap.Round)
     }
 }
+
+private fun formatExportFolderLabel(uriString: String?): String {
+    if (uriString.isNullOrBlank()) {
+        return "Default: Downloads/PodRecorder/ (raw, processed, transcripts, metadata)"
+    }
+    val rawSegment = runCatching { android.net.Uri.parse(uriString).lastPathSegment }.getOrNull()
+    val readable = rawSegment
+        ?.substringAfter(':', rawSegment)
+        ?.takeIf { it.isNotBlank() }
+        ?: uriString
+    return "Selected: $readable"
+}
+
+private fun formatMb(bytes: Long): String =
+    String.format(java.util.Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
+
+private val settingsSearchIndex = mapOf(
+    "recording" to "recording mic microphone bluetooth test vu meter analog led bar off screen off background keep screen on",
+    "processing" to "audio processing export format wav mp3 flame bitrate high pass hpf eq voice de-esser compressor loudness lufs limiter silence trim ai speech enhancer denoiser deepfilternet model check delete url",
+    "transcription" to "transcription ai models whisper tiny base small spanish es english en auto language vtt srt format auto transcribe aicore gemini nano cleanup punctuation summary",
+    "storage" to "storage export folder downloads podrecorder reset choose storage usage raw processed transcripts models clean cleanup delete",
+    "servers" to "servers publish upload castopod kutpod add edit delete default url username password token",
+    "about" to "about podrecorder license gpl open source offline ai on device",
+)

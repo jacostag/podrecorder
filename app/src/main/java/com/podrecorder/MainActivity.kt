@@ -17,16 +17,21 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Snackbar
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -59,10 +64,6 @@ import com.podrecorder.data.SettingsPreferences
 import com.podrecorder.data.VuMeterMode
 import com.podrecorder.processing.DeepFilterNet3ModelManager
 import com.podrecorder.processing.ProcessingWorker
-import com.podrecorder.publish.CastopodDestination
-import com.podrecorder.publish.EpisodeUploadRequest
-import com.podrecorder.publish.KutPodDestination
-import com.podrecorder.publish.UploadResult
 import com.podrecorder.transcription.AttachmentValidationResult
 import com.podrecorder.transcription.MetadataAttachmentValidator
 import com.podrecorder.transcription.MlKitAiCorePostProcessor
@@ -99,7 +100,16 @@ class MainActivity : ComponentActivity() {
     private lateinit var audioManager: AudioManager
     private lateinit var abPlayer: AudioAbPlayer
     private val micRefreshTrigger = MutableStateFlow(0)
+    private val quickRecordTrigger = MutableStateFlow(0)
     private var micTestJob: Job? = null
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.action == ACTION_QUICK_RECORD || intent.getBooleanExtra(EXTRA_QUICK_RECORD, false)) {
+            quickRecordTrigger.value++
+        }
+    }
 
     private val micDeviceCallback = object : AudioDeviceCallback() {
         override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) {
@@ -184,10 +194,15 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        if (intent?.action == ACTION_QUICK_RECORD || intent?.getBooleanExtra(EXTRA_QUICK_RECORD, false) == true) {
+            quickRecordTrigger.value++
+        }
+
         setContent {
             MidnightTerminalTheme {
                 val scope = rememberCoroutineScope()
                 var currentScreen by remember { mutableStateOf(AppScreen.RECORD) }
+                val quickRecordTick by quickRecordTrigger.collectAsState()
                 var libraryStatus by remember { mutableStateOf<String?>(null) }
                 var modelStatus by remember { mutableStateOf<String?>(null) }
                 var denoiserStatus by remember { mutableStateOf<String?>(null) }
@@ -219,6 +234,8 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 var modelVersion by remember { mutableStateOf(0) }
+                var storageVersion by remember { mutableStateOf(0) }
+                val uploadProgress = remember { androidx.compose.runtime.mutableStateMapOf<Long, Int>() }
                 var attachmentTarget by remember { mutableStateOf<RecordingEntity?>(null) }
                 var attachmentKind by remember { mutableStateOf("transcript") }
 
@@ -232,6 +249,10 @@ class MainActivity : ComponentActivity() {
                 var testingMicId by remember { mutableStateOf<Int?>(null) }
                 var micTestPhase by remember { mutableStateOf<MicTestPhase?>(null) }
                 var micTestLevel by remember { mutableStateOf(0f) }
+                var isCheckingMic by remember { mutableStateOf(false) }
+                var micCheckProgress by remember { mutableStateOf(0f) }
+                var micCheckLiveDbfs by remember { mutableStateOf(-96f) }
+                var micCheckResult by remember { mutableStateOf<com.podrecorder.capture.MicCheckResult?>(null) }
 
                 val folderPickerLauncher = rememberLauncherForActivityResult(
                     ActivityResultContracts.OpenDocumentTree(),
@@ -260,6 +281,24 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
+                androidx.compose.runtime.LaunchedEffect(quickRecordTick) {
+                    if (quickRecordTick > 0) {
+                        currentScreen = AppScreen.RECORD
+                        val status = RecordingService.state.value.status
+                        if (status == com.podrecorder.capture.RecordingStatus.IDLE ||
+                            status == com.podrecorder.capture.RecordingStatus.ERROR
+                        ) {
+                            val perms = buildList {
+                                add(Manifest.permission.RECORD_AUDIO)
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                    add(Manifest.permission.POST_NOTIFICATIONS)
+                                }
+                            }.toTypedArray()
+                            permissionLauncher.launch(perms)
+                        }
+                    }
+                }
+
                 DisposableEffect(settings.keepScreenOnWhileRecording, recordingState.status) {
                     val keepOn = settings.keepScreenOnWhileRecording &&
                         recordingState.status == RecordingStatus.RECORDING
@@ -284,7 +323,22 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
+                val snackbarHostState = remember { SnackbarHostState() }
+                LaunchedEffect(libraryStatus) {
+                    val msg = libraryStatus ?: return@LaunchedEffect
+                    snackbarHostState.showSnackbar(msg)
+                }
+
                 Scaffold(
+                    snackbarHost = {
+                        SnackbarHost(snackbarHostState) { data ->
+                            Snackbar(
+                                snackbarData = data,
+                                containerColor = GoszColors.CardGraphite,
+                                contentColor = GoszColors.CloudWhite,
+                            )
+                        }
+                    },
                     bottomBar = {
                         NavigationBar(
                             containerColor = GoszColors.CardGraphite,
@@ -310,17 +364,73 @@ class MainActivity : ComponentActivity() {
                     },
                 ) { padding ->
                     Box(modifier = Modifier.padding(padding)) {
-                        when (currentScreen) {
-                            AppScreen.RECORD -> RecordScreen(
-                                state = recordingState,
-                                selectedMic = selectedMic,
-                                exportLabel = if (settings.exportFormat == "FLAME_MP3") {
-                                    "FLAME ${settings.flameBitrateKbps}k MP3"
-                                } else {
-                                    "Raw WAV"
+                        Crossfade(
+                            targetState = currentScreen,
+                            animationSpec = tween(180),
+                            label = "screenCrossfade",
+                        ) { screen ->
+                        when (screen) {
+                            AppScreen.RECORD -> {
+                                val freeBytes = remember(storageVersion, recordings.size) {
+                                    AppStorage.availableBytes(this@MainActivity)
+                                }
+                                RecordScreen(
+                                    state = recordingState,
+                                    selectedMic = selectedMic,
+                                    vuMeterMode = VuMeterMode.fromStorage(settings.vuMeterMode),
+                                    availableMics = availableMics,
+                                    isCheckingMic = isCheckingMic,
+                                    micCheckProgress = micCheckProgress,
+                                    micCheckLiveDbfs = micCheckLiveDbfs,
+                                    micCheckResult = micCheckResult,
+                                    headroomLabel = AppStorage.formatHeadroomLabel(
+                                        freeBytes = freeBytes,
+                                        isLowResBt = selectedMic?.isLowResWarning == true,
+                                    ),
+                                onCheckMic = {
+                                    val hasMicPerm = ContextCompat.checkSelfPermission(
+                                        this@MainActivity,
+                                        Manifest.permission.RECORD_AUDIO,
+                                    ) == PackageManager.PERMISSION_GRANTED
+                                    if (!hasMicPerm) {
+                                        permissionLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
+                                    } else if (isCheckingMic) {
+                                        micTestJob?.cancel()
+                                        isCheckingMic = false
+                                        micCheckProgress = 0f
+                                    } else {
+                                        micTestJob?.cancel()
+                                        testingMicId = null
+                                        isCheckingMic = true
+                                        micCheckResult = null
+                                        micCheckProgress = 0f
+                                        micCheckLiveDbfs = -96f
+                                        micTestJob = scope.launch {
+                                            val res = MicTester.measureNoiseFloor(
+                                                preferredDevice = selectedMic?.let { micSelector.findDeviceById(it.id) },
+                                                isCancelled = { !isCheckingMic },
+                                                onProgress = { progress, dbfs ->
+                                                    micCheckProgress = progress
+                                                    micCheckLiveDbfs = dbfs
+                                                },
+                                            )
+                                            if (isCheckingMic) {
+                                                micCheckResult = res.getOrNull()
+                                                isCheckingMic = false
+                                                micCheckProgress = 0f
+                                            }
+                                        }
+                                    }
                                 },
-                                vuMeterMode = VuMeterMode.fromStorage(settings.vuMeterMode),
+                                onSelectMic = { mic ->
+                                    scope.launch {
+                                        settingsPrefs.update { it.copy(preferredMicId = mic.id.toString()) }
+                                    }
+                                },
                                 onStartRecording = {
+                                    micTestJob?.cancel()
+                                    isCheckingMic = false
+                                    micCheckResult = null
                                     val perms = buildList {
                                         add(Manifest.permission.RECORD_AUDIO)
                                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -332,8 +442,8 @@ class MainActivity : ComponentActivity() {
                                 onPause = { sendServiceAction(RecordingService.ACTION_PAUSE) },
                                 onResume = { sendServiceAction(RecordingService.ACTION_RESUME) },
                                 onStop = { sendServiceAction(RecordingService.ACTION_STOP) },
-                                onExport = { currentScreen = AppScreen.LIBRARY },
                             )
+                            }
 
                             AppScreen.LIBRARY -> LibraryScreen(
                                 recordings = recordings,
@@ -341,6 +451,12 @@ class MainActivity : ComponentActivity() {
                                 defaultServerId = settings.defaultServerId,
                                 statusMessage = libraryStatus,
                                 playbackState = playbackState,
+                                uploadProgress = uploadProgress,
+                                showSwipeHint = !settings.swipeHintDismissed,
+                                onDismissSwipeHint = {
+                                    scope.launch { settingsPrefs.update { it.copy(swipeHintDismissed = true) } }
+                                },
+                                onGoToRecord = { currentScreen = AppScreen.RECORD },
                                 onTogglePlay = { item, mode -> abPlayer.togglePlay(item, mode) },
                                 onSwitchAudioMode = { item, mode -> abPlayer.switchMode(item, mode) },
                                 onSeekTo = { ms -> abPlayer.seekTo(ms) },
@@ -361,6 +477,34 @@ class MainActivity : ComponentActivity() {
                                         )
                                     }
                                     libraryStatus = "Applied AI draft to ${item.stem}"
+                                },
+                                onGenerateAiDrafts = { item, onDone ->
+                                    scope.launch {
+                                        val path = item.transcriptPath
+                                        if (path.isNullOrBlank() || !File(path).exists()) {
+                                            onDone("Transcript file not found")
+                                            return@launch
+                                        }
+                                        val plainText = withContext(Dispatchers.IO) {
+                                            com.podrecorder.transcription.stripTranscriptCues(File(path).readText(Charsets.UTF_8))
+                                        }
+                                        val processor = MlKitAiCorePostProcessor(
+                                            context = this@MainActivity,
+                                            languageCode = settings.transcriptionLanguage,
+                                        )
+                                        val res = processor.generateDraftsFromText(plainText)
+                                        if (res.titleDraft != null || res.summaryDraft != null) {
+                                            withContext(Dispatchers.IO) {
+                                                db.recordingDao().upsert(
+                                                    item.copy(
+                                                        titleDraft = res.titleDraft ?: item.titleDraft,
+                                                        summaryDraft = res.summaryDraft ?: item.summaryDraft,
+                                                    ),
+                                                )
+                                            }
+                                        }
+                                        onDone(res.diagnostic ?: "Drafts updated")
+                                    }
                                 },
                                 onDelete = { item ->
                                     abPlayer.stopIfPlaying(item.id)
@@ -388,9 +532,6 @@ class MainActivity : ComponentActivity() {
                                             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                         }
                                         startActivity(Intent.createChooser(shareIntent, "Share recording"))
-                                        scope.launch(Dispatchers.IO) {
-                                            db.recordingDao().upsert(item.copy(exportedAtMs = System.currentTimeMillis()))
-                                        }
                                     }
                                 },
                                 onProcess = { item ->
@@ -506,57 +647,45 @@ class MainActivity : ComponentActivity() {
                                     }
                                 },
                                 onUpload = { item, form ->
-                                    scope.launch {
-                                        val server = settings.servers.firstOrNull { it.id == form.serverId }
-                                        if (server == null) {
-                                            libraryStatus = "Selected server not found"
-                                            return@launch
-                                        }
-                                        val audioPath = if (form.useProcessedAudio && !item.processedPath.isNullOrBlank()) {
-                                            item.processedPath
-                                        } else {
-                                            item.rawWavPath
-                                        }
-                                        val audio = File(audioPath)
-                                        val req = EpisodeUploadRequest(
-                                            audioFile = audio,
+                                    val server = settings.servers.firstOrNull { it.id == form.serverId }
+                                    if (server == null) {
+                                        libraryStatus = "Selected server not found"
+                                    } else {
+                                        val workId = com.podrecorder.publish.UploadWorker.enqueue(
+                                            context = this@MainActivity,
+                                            recordingId = item.id,
+                                            serverId = server.id,
                                             title = form.title,
                                             description = form.description,
-                                            season = item.season,
-                                            episode = form.episode,
-                                            author = item.author,
-                                            coverImage = item.coverPath?.let(::File),
-                                            transcriptFile = item.transcriptPath?.let(::File),
-                                            publishImmediately = !form.saveAsDraft,
+                                            useProcessed = form.useProcessedAudio,
+                                            saveAsDraft = form.saveAsDraft,
                                         )
-                                        val dest = if (server.serverType == ServerType.CASTOPOD) {
-                                            CastopodDestination(
-                                                baseUrl = server.baseUrl,
-                                                podcastId = server.podcastId,
-                                                username = credentialStore.getSecret(CredentialStore.serverUserKey(server.id)).orEmpty(),
-                                                password = credentialStore.getSecret(CredentialStore.serverPassKey(server.id)).orEmpty(),
-                                            )
-                                        } else {
-                                            KutPodDestination(
-                                                baseUrl = server.baseUrl,
-                                                bearerToken = credentialStore.getSecret(CredentialStore.serverTokenKey(server.id)).orEmpty(),
-                                            )
-                                        }
-                                        libraryStatus = when (val res = dest.upload(req)) {
-                                            is UploadResult.Success -> {
-                                                val stateLabel = if (res.published) "PUBLISHED" else "DRAFT"
-                                                db.recordingDao().upsert(
-                                                    item.copy(
-                                                        title = form.title,
-                                                        description = form.description,
-                                                        episode = form.episode,
-                                                        uploadStatus = stateLabel,
-                                                    ),
-                                                )
-                                                "Uploaded to ${server.name} as $stateLabel"
+                                        uploadProgress[item.id] = 0
+                                        WorkManager.getInstance(this@MainActivity)
+                                            .getWorkInfoByIdLiveData(workId)
+                                            .observe(this@MainActivity) { info ->
+                                                when (info?.state) {
+                                                    WorkInfo.State.RUNNING -> {
+                                                        val pct = info.progress.getInt(com.podrecorder.publish.UploadWorker.KEY_PROGRESS, 0)
+                                                        uploadProgress[item.id] = pct
+                                                    }
+                                                    WorkInfo.State.SUCCEEDED -> {
+                                                        uploadProgress.remove(item.id)
+                                                        val stateLabel = info.outputData.getString(com.podrecorder.publish.UploadWorker.KEY_STATUS) ?: "UPLOADED"
+                                                        libraryStatus = "Uploaded to ${server.name} as $stateLabel"
+                                                    }
+                                                    WorkInfo.State.FAILED -> {
+                                                        uploadProgress.remove(item.id)
+                                                        val err = info.outputData.getString(com.podrecorder.publish.UploadWorker.KEY_ERROR)
+                                                        libraryStatus = "Upload failed: ${err ?: "unknown error"}"
+                                                    }
+                                                    WorkInfo.State.CANCELLED -> {
+                                                        uploadProgress.remove(item.id)
+                                                    }
+                                                    else -> Unit
+                                                }
                                             }
-                                            is UploadResult.Failure -> "Upload failed: ${res.message}"
-                                        }
+                                        libraryStatus = "Upload queued for ${server.name}"
                                     }
                                 },
                             )
@@ -772,6 +901,23 @@ class MainActivity : ComponentActivity() {
                                     },
                                     denoiserStatusMessage = denoiserStatus,
                                     geminiNanoStatusMessage = geminiNanoStatus,
+                                    storageUsage = remember(storageVersion, modelVersion, recordings.size) {
+                                        AppStorage.computeUsage(this@MainActivity)
+                                    },
+                                    onCleanupRawWavs = {
+                                        scope.launch {
+                                            val (count, freed) = withContext(Dispatchers.IO) {
+                                                AppStorage.deleteProcessedRawWavs(recordings)
+                                            }
+                                            storageVersion++
+                                            val mb = String.format(java.util.Locale.US, "%.1f MB", freed / (1024.0 * 1024.0))
+                                            libraryStatus = if (count > 0) {
+                                                "Deleted $count raw WAV(s), freed $mb"
+                                            } else {
+                                                "No processed raw WAVs to clean up"
+                                            }
+                                        }
+                                    },
                                     onPrepareGeminiNano = {
                                         scope.launch {
                                             geminiNanoStatus = "Checking Gemini Nano status..."
@@ -786,6 +932,7 @@ class MainActivity : ComponentActivity() {
                                     },
                                 )
                             }
+                        }
                         }
                     }
                 }
@@ -854,6 +1001,11 @@ class MainActivity : ComponentActivity() {
                 temp.delete()
             }
         }
+
+    companion object {
+        const val ACTION_QUICK_RECORD = "com.podrecorder.ACTION_QUICK_RECORD"
+        const val EXTRA_QUICK_RECORD = "extra_quick_record"
+    }
 }
 
 @androidx.compose.runtime.Composable

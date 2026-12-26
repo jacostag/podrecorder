@@ -29,7 +29,12 @@ class CastopodDestination(
     override val displayName: String = "Castopod"
     override val supportedFields: Set<PodcastField> = SUPPORTED_FIELDS
 
-    override suspend fun upload(request: EpisodeUploadRequest): UploadResult = withContext(Dispatchers.IO) {
+    override suspend fun upload(request: EpisodeUploadRequest): UploadResult = upload(request, null)
+
+    override suspend fun upload(
+        request: EpisodeUploadRequest,
+        onProgress: ((Int) -> Unit)?,
+    ): UploadResult = withContext(Dispatchers.IO) {
         val root = normalizeBaseUrl(baseUrl)
         if (root.isBlank()) return@withContext UploadResult.Failure("Castopod URL is not configured")
         if (podcastId.isBlank()) return@withContext UploadResult.Failure("Castopod podcast ID is not configured")
@@ -45,7 +50,7 @@ class CastopodDestination(
             addFormDataPart(
                 "audio",
                 request.audioFile.name,
-                request.audioFile.asRequestBody(guessAudioMime(request.audioFile).toMediaType()),
+                countingFileBody(request.audioFile, guessAudioMime(request.audioFile).toMediaType(), onProgress),
             )
             request.coverImage?.takeIf { it.exists() }?.let { cover ->
                 addFormDataPart("cover", cover.name, cover.asRequestBody(guessImageMime(cover).toMediaType()))

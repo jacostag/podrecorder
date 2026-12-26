@@ -33,7 +33,6 @@ class ScreensComposeTest {
                 RecordScreen(
                     state = RecordingState(status = RecordingStatus.IDLE),
                     selectedMic = btMic,
-                    exportLabel = "FLAME 96k MP3",
                     onStartRecording = {},
                     onPause = {},
                     onResume = {},
@@ -127,7 +126,7 @@ class ScreensComposeTest {
             rawWavPath = "/tmp/take_42.wav",
             processedPath = "/tmp/take_42_enhanced.wav",
             transcriptPath = "/tmp/take_42.vtt",
-            exportedAtMs = 1_700_000_000_000L,
+            uploadStatus = "DRAFT",
             title = "Original Title",
         )
         var renamedTo: String? = null
@@ -161,7 +160,8 @@ class ScreensComposeTest {
 
         composeRule.onNodeWithText("Processed").assertIsDisplayed()
         composeRule.onNodeWithText("Transcribed").assertIsDisplayed()
-        composeRule.onNodeWithText("Exported").assertIsDisplayed()
+        composeRule.onNodeWithText("Draft").assertIsDisplayed()
+        composeRule.onNodeWithText("Exported").assertDoesNotExist()
         composeRule.onNodeWithText("RAW").assertDoesNotExist()
         composeRule.onNodeWithText("Enhanced").assertDoesNotExist()
 
@@ -169,7 +169,9 @@ class ScreensComposeTest {
         assertEquals(AudioMode.RAW, playMode)
 
         composeRule.onNodeWithContentDescription("Upload").assertIsDisplayed()
-        composeRule.onNodeWithContentDescription("Export").performClick()
+
+        composeRule.onNodeWithText("⋮").performClick()
+        composeRule.onNodeWithText("Export").performClick()
         assertEquals(true, shared)
 
         composeRule.onNodeWithText("⋮").performClick()

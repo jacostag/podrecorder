@@ -190,4 +190,10 @@ class TranscriptionTest {
         assertEquals("Brief episode summary.", processed.summaryDraft)
         assertEquals("Brief episode summary", processed.titleDraft)
     }
+
+    @Test
+    fun stripsVttAndSrtCuesIntoPlainText() {
+        val vtt = "WEBVTT\n\n00:00:00.000 --> 00:00:02.000\nHello world.\n\n1\n00:00:02.000 --> 00:00:04.000\nWelcome back."
+        assertEquals("Hello world. Welcome back.", stripTranscriptCues(vtt))
+    }
 }

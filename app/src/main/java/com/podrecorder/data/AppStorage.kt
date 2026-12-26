@@ -5,6 +5,7 @@ import android.content.Context
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.StatFs
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import java.io.File
@@ -20,9 +21,80 @@ object AppStorage {
     const val SUB_MODELS = "models"
     const val SUB_METADATA = "metadata"
 
+    data class StorageUsage(
+        val rawBytes: Long = 0L,
+        val processedBytes: Long = 0L,
+        val transcriptsBytes: Long = 0L,
+        val modelsBytes: Long = 0L,
+    ) {
+        val totalBytes: Long get() = rawBytes + processedBytes + transcriptsBytes + modelsBytes
+    }
+
     fun rawDir(context: Context): File = File(context.filesDir, "recordings").apply { mkdirs() }
     fun modelsDir(context: Context): File = File(context.filesDir, SUB_MODELS).apply { mkdirs() }
     fun metadataDir(context: Context): File = File(context.filesDir, SUB_METADATA).apply { mkdirs() }
+
+    /** Computes app-private storage usage across raw/processed audio, transcripts, and models. */
+    fun computeUsage(context: Context): StorageUsage {
+        val rawDir = File(context.filesDir, "recordings")
+        var raw = 0L
+        var processed = 0L
+        if (rawDir.exists()) {
+            rawDir.walkTopDown().filter { it.isFile }.forEach { f ->
+                if (f.name.contains("_enhanced")) processed += f.length() else raw += f.length()
+            }
+        }
+        val transcripts = dirSize(File(context.filesDir, SUB_TRANSCRIPTS))
+        val models = dirSize(File(context.filesDir, SUB_MODELS))
+        return StorageUsage(rawBytes = raw, processedBytes = processed, transcriptsBytes = transcripts, modelsBytes = models)
+    }
+
+    /**
+     * Deletes raw WAV files ONLY when a valid, non-empty processed file already exists for that recording.
+     * Returns (deletedFileCount, bytesFreed).
+     */
+    fun deleteProcessedRawWavs(recordings: List<RecordingEntity>): Pair<Int, Long> {
+        var count = 0
+        var freed = 0L
+        for (rec in recordings) {
+            val processed = rec.processedPath?.let(::File) ?: continue
+            if (!processed.exists() || processed.length() <= 0L) continue
+            val raw = File(rec.rawWavPath)
+            if (!raw.exists() || raw.canonicalPath == processed.canonicalPath) continue
+            val size = raw.length()
+            if (raw.delete()) {
+                count++
+                freed += size
+            }
+        }
+        return count to freed
+    }
+
+    /** Returns available free bytes on the filesystem backing app-private raw recordings. */
+    fun availableBytes(context: Context): Long =
+        runCatching { StatFs(rawDir(context).path).availableBytes }.getOrDefault(0L)
+
+    /** Formats a pre-roll recording format + estimated remaining time label (e.g. `48 kHz · 24-bit WAV · ~14h free`). */
+    fun formatHeadroomLabel(
+        freeBytes: Long,
+        sampleRateHz: Int = 48_000,
+        isLowResBt: Boolean = false,
+    ): String {
+        val formatPrefix = if (isLowResBt) "8–16 kHz · BT Mono" else "${sampleRateHz / 1000} kHz · 24-bit WAV"
+        if (freeBytes <= 0L) return formatPrefix
+        val bytesPerSecond = if (isLowResBt) 16_000L * 2L else sampleRateHz.toLong() * 3L
+        val totalMinutes = (freeBytes / bytesPerSecond) / 60L
+        val timeText = when {
+            totalMinutes >= 120L -> "~${totalMinutes / 60L}h free"
+            totalMinutes >= 60L -> String.format(java.util.Locale.US, "~%.1fh free", totalMinutes / 60.0)
+            totalMinutes >= 1L -> "~${totalMinutes}m free"
+            else -> "< 1m free"
+        }
+        return "$formatPrefix · $timeText"
+    }
+
+    private fun dirSize(dir: File): Long =
+        if (!dir.exists()) 0L else dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
 
     /** Mirrors [file] to the user's chosen SAF folder or `Downloads/PodRecorder/<subfolder>/`. */
     fun syncExport(context: Context, file: File, subfolder: String, safTreeUriString: String?): Boolean {
