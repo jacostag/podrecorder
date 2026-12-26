@@ -16,3 +16,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "podrecorder"
 include(":app")
+include(":wear")

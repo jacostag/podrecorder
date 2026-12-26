@@ -1,0 +1,146 @@
+package com.podrecorder.wear
+
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.util.Log
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import com.google.android.gms.wearable.ChannelClient
+import com.google.android.gms.wearable.Wearable
+import com.google.android.gms.wearable.WearableListenerService
+import com.podrecorder.MainActivity
+import com.podrecorder.R
+import com.podrecorder.capture.AudioImporter
+import com.podrecorder.data.AppStorage
+import com.podrecorder.data.RecordingDatabase
+import com.podrecorder.data.RecordingEntity
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.tasks.await
+import java.io.File
+
+/**
+ * Receives uncompressed WAV recordings streamed from the PodRecorder Wear OS companion app
+ * over [ChannelClient], stores them as canonical 48 kHz mono 24-bit WAV in the phone Library
+ * with `micLabel = "Wear OS"`, notifies the user, and ACKs back to the watch.
+ */
+class WearTransferReceiverService : WearableListenerService() {
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    override fun onChannelOpened(channel: ChannelClient.Channel) {
+        super.onChannelOpened(channel)
+        if (!channel.path.startsWith(TRANSFER_PATH_PREFIX)) return
+
+        val rawName = channel.path.removePrefix(TRANSFER_PATH_PREFIX).substringBefore('/')
+        val stem = rawName.substringBeforeLast('.')
+            .replace(Regex("[^A-Za-z0-9._-]+"), "_")
+            .trim('_')
+            .ifBlank { "wear_${System.currentTimeMillis()}" }
+
+        scope.launch {
+            val channelClient = Wearable.getChannelClient(this@WearTransferReceiverService)
+            val tempFile = File(cacheDir, "$stem.wav")
+            try {
+                channelClient.getInputStream(channel).await().use { input ->
+                    tempFile.outputStream().use { output ->
+                        input.copyTo(output, bufferSize = 32 * 1024)
+                    }
+                }
+                check(tempFile.exists() && tempFile.length() > 44L) { "Empty transfer" }
+
+                val imported = AudioImporter.importToCanonicalWav(
+                    context = this@WearTransferReceiverService,
+                    uri = Uri.fromFile(tempFile),
+                    recordingsDir = AppStorage.rawDir(this@WearTransferReceiverService),
+                )
+                val db = RecordingDatabase.getInstance(this@WearTransferReceiverService)
+                db.recordingDao().upsert(
+                    RecordingEntity(
+                        stem = imported.stem,
+                        rawWavPath = imported.wavFile.absolutePath,
+                        durationMs = imported.durationMs,
+                        micLabel = "Wear OS",
+                    ),
+                )
+                sendAck(channel.nodeId, ACK_PATH, stem)
+                showReceivedNotification(imported.stem, imported.durationMs)
+                Log.i(TAG, "Imported Wear OS recording: ${imported.stem} (${imported.durationMs} ms)")
+            } catch (t: Throwable) {
+                Log.e(TAG, "Failed to receive Wear OS recording $stem", t)
+                sendAck(channel.nodeId, NACK_PATH, stem)
+            } finally {
+                tempFile.delete()
+                runCatching { channelClient.close(channel) }
+            }
+        }
+    }
+
+    private suspend fun sendAck(nodeId: String, path: String, stem: String) {
+        runCatching {
+            Wearable.getMessageClient(this@WearTransferReceiverService)
+                .sendMessage(nodeId, path, stem.toByteArray(Charsets.UTF_8))
+                .await()
+        }.onFailure {
+            Log.w(TAG, "Failed to send $path for $stem", it)
+        }
+    }
+
+    private fun showReceivedNotification(stem: String, durationMs: Long) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, android.Manifest.permission.POST_NOTIFICATIONS)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        val nm = getSystemService(NotificationManager::class.java) ?: return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            nm.createNotificationChannel(
+                NotificationChannel(
+                    NOTIF_CHANNEL_ID,
+                    "Watch Transfers",
+                    NotificationManager.IMPORTANCE_DEFAULT,
+                ),
+            )
+        }
+        val openIntent = PendingIntent.getActivity(
+            this,
+            stem.hashCode(),
+            Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val totalSec = durationMs / 1000L
+        val durText = String.format(java.util.Locale.US, "%02d:%02d", totalSec / 60L, totalSec % 60L)
+        val notif = NotificationCompat.Builder(this, NOTIF_CHANNEL_ID)
+            .setSmallIcon(R.mipmap.ic_launcher_round)
+            .setContentTitle("Watch recording saved")
+            .setContentText("$stem ($durText) added to Library")
+            .setContentIntent(openIntent)
+            .setAutoCancel(true)
+            .build()
+        nm.notify(stem.hashCode(), notif)
+    }
+
+    override fun onDestroy() {
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    companion object {
+        private const val TAG = "WearTransferReceiver"
+        const val TRANSFER_PATH_PREFIX = "/podrecorder/transfer/"
+        const val ACK_PATH = "/podrecorder/ack"
+        const val NACK_PATH = "/podrecorder/nack"
+        private const val NOTIF_CHANNEL_ID = "wear_transfer"
+    }
+}

@@ -32,6 +32,17 @@
             android:exported="false"
             android:foregroundServiceType="microphone" />
         <service
+            android:name=".wear.WearTransferReceiverService"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.google.android.gms.wearable.CHANNEL_EVENT" />
+                <data
+                    android:scheme="wear"
+                    android:host="*"
+                    android:pathPrefix="/podrecorder/transfer/" />
+            </intent-filter>
+        </service>
+        <service
             android:name=".capture.QuickRecordTileService"
             android:exported="true"
             android:icon="@mipmap/ic_launcher_round"
