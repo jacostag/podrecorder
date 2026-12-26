@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -34,6 +35,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
@@ -41,6 +43,8 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -57,6 +61,10 @@ import com.podrecorder.ui.theme.JetBrainsMonoFamily
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -114,9 +122,11 @@ fun LibraryScreen(
     showSwipeHint: Boolean = false,
     onDismissSwipeHint: () -> Unit = {},
     onGoToRecord: () -> Unit = {},
+    onImportAudio: () -> Unit = {},
     onTogglePlay: (RecordingEntity, AudioMode) -> Unit,
     onSwitchAudioMode: (RecordingEntity, AudioMode) -> Unit,
     onSeekTo: (Int) -> Unit,
+    onSetPlaybackSpeed: (Float) -> Unit = {},
     onDismissPlayback: () -> Unit = {},
     onRename: (RecordingEntity, String) -> Unit,
     onApplyAiDrafts: (RecordingEntity, String?, String?) -> Unit = { _, _, _ -> },
@@ -135,6 +145,8 @@ fun LibraryScreen(
     var pendingUpload by remember { mutableStateOf<RecordingEntity?>(null) }
     var pendingRename by remember { mutableStateOf<RecordingEntity?>(null) }
     var pendingDrafts by remember { mutableStateOf<RecordingEntity?>(null) }
+    var pendingTranscriptEdit by remember { mutableStateOf<RecordingEntity?>(null) }
+    val ioScope = rememberCoroutineScope()
     var searchQuery by remember { mutableStateOf("") }
     var activeFilter by remember { mutableStateOf(LibraryFilter.ALL) }
     val preferredModes = remember { mutableStateMapOf<Long, AudioMode>() }
@@ -158,6 +170,7 @@ fun LibraryScreen(
         }
     }
 
+    Box(modifier = Modifier.fillMaxSize()) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -445,6 +458,15 @@ fun LibraryScreen(
                                                 onTranscribe(item)
                                             },
                                         )
+                                        if (!item.transcriptPath.isNullOrBlank()) {
+                                            DropdownMenuItem(
+                                                text = { Text("View / Edit Transcript") },
+                                                onClick = {
+                                                    menuExpanded = false
+                                                    pendingTranscriptEdit = item
+                                                },
+                                            )
+                                        }
                                         DropdownMenuItem(
                                             text = { Text("AI Drafts") },
                                             onClick = {
@@ -614,30 +636,78 @@ fun LibraryScreen(
                                 }
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    modifier = Modifier.fillMaxWidth(),
                                 ) {
-                                    Text(
-                                        text = "Enhanced",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = if (hasProcessed) GoszColors.CloudWhite else GoszColors.CoolAsh,
-                                    )
-                                    Switch(
-                                        checked = hasProcessed && selectedMode == AudioMode.PROCESSED,
-                                        enabled = hasProcessed,
-                                        onCheckedChange = { enabled ->
-                                            val newMode = if (enabled) AudioMode.PROCESSED else AudioMode.RAW
-                                            preferredModes[item.id] = newMode
-                                            onSwitchAudioMode(item, newMode)
-                                        },
-                                        colors = SwitchDefaults.colors(
-                                            checkedThumbColor = GoszColors.CloudWhite,
-                                            checkedTrackColor = GoszColors.HeritageBlue,
-                                            uncheckedTrackColor = GoszColors.MutedSteel,
-                                            uncheckedThumbColor = GoszColors.CloudWhite.copy(alpha = 0.85f),
-                                            uncheckedBorderColor = GoszColors.CoolAsh.copy(alpha = 0.7f),
-                                        ),
-                                        modifier = Modifier.scale(0.8f),
-                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Text(
+                                            text = "Enhanced",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = if (hasProcessed) GoszColors.CloudWhite else GoszColors.CoolAsh,
+                                        )
+                                        Switch(
+                                            checked = hasProcessed && selectedMode == AudioMode.PROCESSED,
+                                            enabled = hasProcessed,
+                                            onCheckedChange = { enabled ->
+                                                val newMode = if (enabled) AudioMode.PROCESSED else AudioMode.RAW
+                                                preferredModes[item.id] = newMode
+                                                onSwitchAudioMode(item, newMode)
+                                            },
+                                            colors = SwitchDefaults.colors(
+                                                checkedThumbColor = GoszColors.CloudWhite,
+                                                checkedTrackColor = GoszColors.HeritageBlue,
+                                                uncheckedTrackColor = GoszColors.MutedSteel,
+                                                uncheckedThumbColor = GoszColors.CloudWhite.copy(alpha = 0.85f),
+                                                uncheckedBorderColor = GoszColors.CoolAsh.copy(alpha = 0.7f),
+                                            ),
+                                            modifier = Modifier.scale(0.8f),
+                                        )
+                                    }
+                                    Box {
+                                        var speedMenuOpen by remember { mutableStateOf(false) }
+                                        Surface(
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = GoszColors.HeritageBlue.copy(alpha = 0.16f),
+                                            border = BorderStroke(1.dp, GoszColors.HeritageBlue.copy(alpha = 0.65f)),
+                                            modifier = Modifier
+                                                .clickable { speedMenuOpen = true }
+                                                .semantics {
+                                                    contentDescription = "Playback speed ${formatSpeedLabel(playbackState.speed)}"
+                                                },
+                                        ) {
+                                            Text(
+                                                text = formatSpeedLabel(playbackState.speed),
+                                                style = MaterialTheme.typography.labelSmall.copy(
+                                                    fontFamily = JetBrainsMonoFamily,
+                                                    fontFeatureSettings = "tnum",
+                                                ),
+                                                color = GoszColors.CloudWhite,
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                            )
+                                        }
+                                        DropdownMenu(
+                                            expanded = speedMenuOpen,
+                                            onDismissRequest = { speedMenuOpen = false },
+                                        ) {
+                                            PlaybackState.SPEED_OPTIONS.forEach { spd ->
+                                                DropdownMenuItem(
+                                                    text = {
+                                                        Text(
+                                                            text = formatSpeedLabel(spd),
+                                                            color = if (spd == playbackState.speed) GoszColors.AcidLime else GoszColors.CloudWhite,
+                                                        )
+                                                    },
+                                                    onClick = {
+                                                        speedMenuOpen = false
+                                                        onSetPlaybackSpeed(spd)
+                                                    },
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -647,6 +717,104 @@ fun LibraryScreen(
             }
             }
         }
+    }
+    FloatingActionButton(
+        onClick = onImportAudio,
+        containerColor = GoszColors.HeritageBlue,
+        contentColor = GoszColors.CloudWhite,
+        shape = CircleShape,
+        modifier = Modifier
+            .align(Alignment.BottomEnd)
+            .padding(20.dp)
+            .semantics { contentDescription = "Import audio file" },
+    ) {
+        Text("+", style = MaterialTheme.typography.headlineSmall)
+    }
+    }
+
+    pendingTranscriptEdit?.let { target ->
+        val path = target.transcriptPath
+        val transcriptFile = remember(path) { path?.let(::File) }
+        var text by remember(path) { mutableStateOf("") }
+        var loadError by remember(path) { mutableStateOf<String?>(null) }
+        var saveError by remember(path) { mutableStateOf<String?>(null) }
+        var loading by remember(path) { mutableStateOf(true) }
+        var saving by remember(path) { mutableStateOf(false) }
+
+        LaunchedEffect(path) {
+            if (transcriptFile == null) {
+                loadError = "Transcript path is empty."
+                loading = false
+            } else {
+                val res = withContext(Dispatchers.IO) { runCatching { transcriptFile.readText() } }
+                res.onSuccess { text = it }
+                    .onFailure { loadError = it.message ?: "Could not read transcript file." }
+                loading = false
+            }
+        }
+
+        AlertDialog(
+            onDismissRequest = { if (!saving) pendingTranscriptEdit = null },
+            title = { Text(transcriptFile?.name ?: "Transcript") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    when {
+                        loading -> LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        loadError != null -> Text(loadError!!, color = GoszColors.OnAirCrimson)
+                        else -> {
+                            OutlinedTextField(
+                                value = text,
+                                onValueChange = {
+                                    text = it
+                                    saveError = null
+                                },
+                                textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 200.dp, max = 380.dp),
+                            )
+                            saveError?.let {
+                                Text(it, style = MaterialTheme.typography.bodySmall, color = GoszColors.OnAirCrimson)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                if (loadError == null && !loading && transcriptFile != null) {
+                    TextButton(
+                        enabled = !saving,
+                        onClick = {
+                            saving = true
+                            saveError = null
+                            ioScope.launch {
+                                val res = withContext(Dispatchers.IO) {
+                                    runCatching { transcriptFile.writeText(text) }
+                                }
+                                saving = false
+                                res.onSuccess { pendingTranscriptEdit = null }
+                                    .onFailure { saveError = it.message ?: "Failed to save transcript." }
+                            }
+                        },
+                    ) {
+                        Text(if (saving) "Saving..." else "Save", color = GoszColors.AcidLime)
+                    }
+                } else {
+                    TextButton(onClick = { pendingTranscriptEdit = null }) {
+                        Text("Close")
+                    }
+                }
+            },
+            dismissButton = if (loadError == null && !loading) {
+                {
+                    TextButton(enabled = !saving, onClick = { pendingTranscriptEdit = null }) {
+                        Text("Cancel")
+                    }
+                }
+            } else {
+                null
+            },
+        )
     }
 
     pendingDrafts?.let { target ->
@@ -1139,6 +1307,12 @@ private fun ShareIcon(tint: Color) {
         drawCircle(color = tint, radius = r, center = topRight)
         drawCircle(color = tint, radius = r, center = bottomRight)
     }
+}
+
+private fun formatSpeedLabel(speed: Float): String = when (speed) {
+    1.0f -> "1x"
+    2.0f -> "2x"
+    else -> "${speed}x"
 }
 
 private fun formatMs(ms: Int): String {

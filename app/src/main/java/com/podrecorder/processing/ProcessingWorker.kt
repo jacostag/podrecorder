@@ -90,32 +90,40 @@ object AudioProcessingPipeline {
 
             try {
                 var stagedMaxAbs = 0f
-                // Pass 1: clean rumble -> optional DeepFilterNet3 -> optional Voice EQ -> measure loudness & peak.
-                WavFloatReader(rawWav).use { reader ->
-                    WavFloatWriter(tempWav, reader.sampleRate, reader.channels).use { writer ->
-                        val chunk = FloatArray(CHUNK_SAMPLES)
-                        while (true) {
-                            if (isCancelled()) error("Processing cancelled")
-                            val read = reader.readChunk(chunk)
-                            if (read <= 0) break
+                val needsVad = config.enableSilenceTrim && sileroModelFile != null && sileroModelFile.exists()
+                val vadDetector = if (needsVad) SileroVadTrimmer(sileroModelFile!!) else null
+                val vadResult = try {
+                    // Pass 1: clean rumble -> optional DeepFilterNet3 -> optional Silero VAD detect -> optional Voice EQ -> measure loudness & peak.
+                    WavFloatReader(rawWav).use { reader ->
+                        WavFloatWriter(tempWav, reader.sampleRate, reader.channels).use { writer ->
+                            val chunk = FloatArray(CHUNK_SAMPLES)
+                            while (true) {
+                                if (isCancelled()) error("Processing cancelled")
+                                val read = reader.readChunk(chunk)
+                                if (read <= 0) break
 
-                            if (hpfHandle != 0L) NativeDsp.nativeProcessHpf(hpfHandle, chunk, read)
-                            if (config.enableDenoiser && denoiser != null) {
-                                val cleaned = denoiser.denoiseBuffer(chunk, read, isCancelled)
-                                System.arraycopy(cleaned, 0, chunk, 0, minOf(read, cleaned.size))
-                            }
-                            if (eqHandle != 0L) NativeDsp.nativeProcessVoiceEq(eqHandle, chunk, read)
+                                if (hpfHandle != 0L) NativeDsp.nativeProcessHpf(hpfHandle, chunk, read)
+                                if (config.enableDenoiser && denoiser != null) {
+                                    val cleaned = denoiser.denoiseBuffer(chunk, read, isCancelled)
+                                    System.arraycopy(cleaned, 0, chunk, 0, minOf(read, cleaned.size))
+                                }
+                                vadDetector?.pushChunk48k(chunk, read, isCancelled)
+                                if (eqHandle != 0L) NativeDsp.nativeProcessVoiceEq(eqHandle, chunk, read)
 
-                            for (i in 0 until read) {
-                                val v = chunk[i] * PASS1_HEADROOM_SCALE
-                                chunk[i] = v
-                                val a = kotlin.math.abs(v)
-                                if (a > stagedMaxAbs) stagedMaxAbs = a
+                                for (i in 0 until read) {
+                                    val v = chunk[i] * PASS1_HEADROOM_SCALE
+                                    chunk[i] = v
+                                    val a = kotlin.math.abs(v)
+                                    if (a > stagedMaxAbs) stagedMaxAbs = a
+                                }
+                                NativeDsp.nativeAddFramesEbur128(eburPass1, chunk, read)
+                                writer.writeChunk(chunk, read)
                             }
-                            NativeDsp.nativeAddFramesEbur128(eburPass1, chunk, read)
-                            writer.writeChunk(chunk, read)
                         }
                     }
+                    vadDetector?.finishStream()
+                } finally {
+                    vadDetector?.close()
                 }
 
                 measuredLufs = NativeDsp.nativeGetLoudnessEbur128(eburPass1) + 6.0206
@@ -134,7 +142,6 @@ object AudioProcessingPipeline {
                 }
                 totalGainDb = gainDb - 6.0206
 
-                val needsVad = config.enableSilenceTrim && sileroModelFile != null && sileroModelFile.exists()
                 val masteredWav = if (config.exportFormat == "FLAME_MP3" || needsVad) {
                     File(rawWav.parentFile, ".tmp_${rawWav.nameWithoutExtension}_norm.wav")
                 } else {
@@ -229,10 +236,8 @@ object AudioProcessingPipeline {
 
                     finalLufs = NativeDsp.nativeGetLoudnessEbur128(eburFinal)
 
-                    val exportInputWav = if (needsVad) {
-                        val (totalSamples, keepIntervals) = SileroVadTrimmer(sileroModelFile!!).use { trimmer ->
-                            trimmer.detectKeepIntervalsForFile(masteredWav, isCancelled)
-                        }
+                    val exportInputWav = if (needsVad && vadResult != null) {
+                        val (totalSamples, keepIntervals) = vadResult
                         if (keepIntervals.isEmpty()) {
                             if (trimmedWav != masteredWav) masteredWav.copyTo(trimmedWav, overwrite = true)
                             trimmedWav

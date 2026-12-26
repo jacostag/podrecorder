@@ -21,8 +21,13 @@ data class PlaybackState(
     val isPlaying: Boolean = false,
     val positionMs: Int = 0,
     val durationMs: Int = 0,
+    val speed: Float = 1.0f,
     val errorMessage: String? = null,
-)
+) {
+    companion object {
+        val SPEED_OPTIONS = listOf(1.0f, 1.25f, 1.5f, 1.75f, 2.0f)
+    }
+}
 
 /**
  * Single-instance A/B player wrapping platform [MediaPlayer] for instant
@@ -32,6 +37,7 @@ class AudioAbPlayer(private val scope: CoroutineScope) {
     private var mediaPlayer: MediaPlayer? = null
     private var tickerJob: Job? = null
     private var currentPath: String? = null
+    private var currentSpeed: Float = 1.0f
 
     private val _state = MutableStateFlow(PlaybackState())
     val state: StateFlow<PlaybackState> = _state.asStateFlow()
@@ -56,8 +62,9 @@ class AudioAbPlayer(private val scope: CoroutineScope) {
                     runCatching { mp.seekTo(0) }
                 }
                 mp.start()
+                applySpeedSafely(mp, currentSpeed)
                 val startPos = runCatching { mp.currentPosition }.getOrDefault(0)
-                _state.update { it.copy(isPlaying = true, positionMs = startPos) }
+                _state.update { it.copy(isPlaying = true, positionMs = startPos, speed = currentSpeed) }
                 startTicker()
             }
             return
@@ -85,6 +92,25 @@ class AudioAbPlayer(private val scope: CoroutineScope) {
         _state.update { it.copy(positionMs = clamped) }
     }
 
+    fun setSpeed(speed: Float) {
+        val clamped = speed.coerceIn(0.5f, 3.0f)
+        currentSpeed = clamped
+        val mp = mediaPlayer
+        // Avoid calling setPlaybackParams while paused on Android (can auto-resume on some OEM builds).
+        if (mp != null && runCatching { mp.isPlaying }.getOrDefault(false)) {
+            applySpeedSafely(mp, clamped)
+        }
+        _state.update { it.copy(speed = clamped) }
+    }
+
+    private fun applySpeedSafely(mp: MediaPlayer, speed: Float) {
+        runCatching {
+            val params = mp.playbackParams
+            params.speed = speed
+            mp.playbackParams = params
+        }
+    }
+
     fun stopIfPlaying(recordingId: Long) {
         if (_state.value.recordingId == recordingId) release()
     }
@@ -95,7 +121,7 @@ class AudioAbPlayer(private val scope: CoroutineScope) {
         runCatching { mediaPlayer?.release() }
         mediaPlayer = null
         currentPath = null
-        _state.value = PlaybackState()
+        _state.value = PlaybackState(speed = currentSpeed)
     }
 
     private fun loadAndStart(recording: RecordingEntity, mode: AudioMode, seekMs: Int, autoPlay: Boolean) {
@@ -131,7 +157,10 @@ class AudioAbPlayer(private val scope: CoroutineScope) {
                 runCatching { mp.seekTo(0) }
                 _state.update { it.copy(isPlaying = false, positionMs = 0) }
             }
-            if (autoPlay) mp.start()
+            if (autoPlay) {
+                mp.start()
+                applySpeedSafely(mp, currentSpeed)
+            }
             mediaPlayer = mp
             currentPath = path
             _state.value = PlaybackState(
@@ -140,6 +169,7 @@ class AudioAbPlayer(private val scope: CoroutineScope) {
                 isPlaying = autoPlay,
                 positionMs = clampedSeek,
                 durationMs = duration,
+                speed = currentSpeed,
                 errorMessage = null,
             )
             if (autoPlay) startTicker()

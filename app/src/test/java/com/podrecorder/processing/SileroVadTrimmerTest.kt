@@ -49,4 +49,24 @@ class SileroVadTrimmerTest {
         assertEquals(108_000L, merged[0].endSample) // 2.25s (bridged across 1.0s mark!)
         assertEquals(156_000L, merged[1].startSample) // 3.25s
     }
+
+    @Test
+    fun doesNotStackPaddingOntoMinSilenceThreshold() {
+        val total = 48_000L * 5
+        // Raw gap is 1.0s (1.0s..2.0s), which is > 750 ms minSilenceMs -> MUST be cut even with 250 ms padding.
+        val intervals = listOf(
+            SampleInterval(0L, 48_000L),          // 0.00s..1.00s
+            SampleInterval(96_000L, 144_000L),    // 2.00s..3.00s
+        )
+        val merged = SileroVadTrimmer.padAndMergeIntervals(
+            intervals = intervals,
+            totalSamples = total,
+            paddingMs = 250,
+            sampleRate = 48_000,
+            minSilenceMs = 750,
+        )
+        assertEquals(2, merged.size)
+        assertEquals(SampleInterval(0L, 60_000L), merged[0])      // 0.00s..1.25s
+        assertEquals(SampleInterval(84_000L, 156_000L), merged[1]) // 1.75s..3.25s
+    }
 }

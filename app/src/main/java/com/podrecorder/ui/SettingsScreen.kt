@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
@@ -29,6 +30,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Switch
@@ -291,17 +293,20 @@ fun SettingsScreen(
             ToggleRow("Silence trimming (Silero VAD)", settings.enableSilenceTrim) { v ->
                 onUpdateSettings { it.copy(enableSilenceTrim = v) }
             }
-            ToggleRow("AI Speech Enhancement (DeepFilterNet3) *", settings.enableDenoiser) { v ->
+            ToggleRow(
+                label = "AI Speech Enhancement (DeepFilterNet3)",
+                checked = settings.enableDenoiser,
+                infoText = "Enable only in noisy environments.",
+            ) { v ->
                 onUpdateSettings { it.copy(enableDenoiser = v) }
             }
-            ToggleRow("De-esser (7 kHz split-band) *", settings.enableDeEsser) { v ->
+            ToggleRow(
+                label = "De-esser (7 kHz split-band)",
+                checked = settings.enableDeEsser,
+                infoText = "Use only if needed for harsh 's' sounds. It can degrade overall audio quality.",
+            ) { v ->
                 onUpdateSettings { it.copy(enableDeEsser = v) }
             }
-            Text(
-                text = "* Recommended to keep off unless there is heavy background noise.",
-                style = MaterialTheme.typography.bodySmall,
-                color = GoszColors.ElectricViolet,
-            )
 
             HorizontalDivider(color = GoszColors.MutedSteel)
             Text("DeepFilterNet3 Model", style = MaterialTheme.typography.titleSmall, color = GoszColors.CloudWhite)
@@ -907,13 +912,46 @@ private fun SectionHeaderIcon(title: String, tint: Color) {
 }
 
 @Composable
-private fun ToggleRow(label: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+private fun ToggleRow(
+    label: String,
+    checked: Boolean,
+    infoText: String? = null,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    var showInfo by remember { mutableStateOf(false) }
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(label, modifier = Modifier.weight(1f))
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(label, modifier = Modifier.weight(1f, fill = false))
+            if (infoText != null) {
+                Surface(
+                    shape = CircleShape,
+                    color = Color.Transparent,
+                    border = BorderStroke(1.dp, GoszColors.CoolAsh.copy(alpha = 0.7f)),
+                    modifier = Modifier
+                        .size(20.dp)
+                        .clickable { showInfo = true }
+                        .semantics { contentDescription = "Info about $label" },
+                ) {
+                    androidx.compose.foundation.layout.Box(contentAlignment = Alignment.Center) {
+                        Text(
+                            text = "?",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = GoszColors.CoolAsh,
+                        )
+                    }
+                }
+            }
+        }
         Switch(
             checked = checked,
             onCheckedChange = onCheckedChange,
@@ -924,6 +962,18 @@ private fun ToggleRow(label: String, checked: Boolean, onCheckedChange: (Boolean
                 uncheckedThumbColor = GoszColors.CloudWhite.copy(alpha = 0.85f),
                 uncheckedBorderColor = GoszColors.CoolAsh.copy(alpha = 0.7f),
             ),
+        )
+    }
+    if (showInfo && infoText != null) {
+        AlertDialog(
+            onDismissRequest = { showInfo = false },
+            title = { Text(label) },
+            text = { Text(infoText) },
+            confirmButton = {
+                TextButton(onClick = { showInfo = false }) {
+                    Text("OK", color = GoszColors.HeritageBlue)
+                }
+            },
         )
     }
 }

@@ -204,6 +204,7 @@ class MainActivity : ComponentActivity() {
                 var currentScreen by remember { mutableStateOf(AppScreen.RECORD) }
                 val quickRecordTick by quickRecordTrigger.collectAsState()
                 var libraryStatus by remember { mutableStateOf<String?>(null) }
+                var errorDialog by remember { mutableStateOf<Pair<String, String>?>(null) }
                 var modelStatus by remember { mutableStateOf<String?>(null) }
                 var denoiserStatus by remember { mutableStateOf<String?>(null) }
                 var geminiNanoStatus by remember { mutableStateOf<String?>(null) }
@@ -312,6 +313,41 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
+                val importAudioLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.OpenDocument(),
+                ) { uri ->
+                    if (uri != null) {
+                        libraryStatus = "Importing audio..."
+                        scope.launch {
+                            val res = withContext(Dispatchers.IO) {
+                                runCatching {
+                                    val recDir = File(filesDir, RecordingService.RECORDINGS_DIR)
+                                    val imported = com.podrecorder.capture.AudioImporter.importToCanonicalWav(
+                                        context = this@MainActivity,
+                                        uri = uri,
+                                        recordingsDir = recDir,
+                                    )
+                                    val entity = RecordingEntity(
+                                        stem = imported.stem,
+                                        rawWavPath = imported.wavFile.absolutePath,
+                                        durationMs = imported.durationMs,
+                                        micLabel = "Imported",
+                                        exportFormat = settings.exportFormat,
+                                        bitrateKbps = if (settings.exportFormat == "FLAME_MP3") settings.flameBitrateKbps else null,
+                                    )
+                                    db.recordingDao().upsert(entity)
+                                    imported
+                                }
+                            }
+                            res.onSuccess { imported ->
+                                libraryStatus = "Imported ${imported.stem}"
+                            }.onFailure { err ->
+                                libraryStatus = null
+                                errorDialog = "Import Failed" to (err.message ?: "Could not import audio file.")
+                            }
+                        }
+                    }
+                }
                 val openDocLauncher = rememberLauncherForActivityResult(
                     ActivityResultContracts.OpenDocument(),
                 ) { uri: Uri? ->
@@ -374,6 +410,9 @@ class MainActivity : ComponentActivity() {
                                 val freeBytes = remember(storageVersion, recordings.size) {
                                     AppStorage.availableBytes(this@MainActivity)
                                 }
+                                val dfnInstalledForRecord = remember(currentScreen) {
+                                    DeepFilterNet3ModelManager(File(filesDir, "models")).isInstalled()
+                                }
                                 RecordScreen(
                                     state = recordingState,
                                     selectedMic = selectedMic,
@@ -387,6 +426,15 @@ class MainActivity : ComponentActivity() {
                                         freeBytes = freeBytes,
                                         isLowResBt = selectedMic?.isLowResWarning == true,
                                     ),
+                                    denoiserEnabled = settings.enableDenoiser,
+                                    denoiserInstalled = dfnInstalledForRecord,
+                                    onDismissMicCheck = { micCheckResult = null },
+                                    onEnableDenoiser = {
+                                        scope.launch {
+                                            settingsPrefs.update { it.copy(enableDenoiser = true) }
+                                        }
+                                    },
+                                    onOpenSettings = { currentScreen = AppScreen.SETTINGS },
                                 onCheckMic = {
                                     val hasMicPerm = ContextCompat.checkSelfPermission(
                                         this@MainActivity,
@@ -457,9 +505,11 @@ class MainActivity : ComponentActivity() {
                                     scope.launch { settingsPrefs.update { it.copy(swipeHintDismissed = true) } }
                                 },
                                 onGoToRecord = { currentScreen = AppScreen.RECORD },
+                                onImportAudio = { importAudioLauncher.launch(arrayOf("audio/*")) },
                                 onTogglePlay = { item, mode -> abPlayer.togglePlay(item, mode) },
                                 onSwitchAudioMode = { item, mode -> abPlayer.switchMode(item, mode) },
                                 onSeekTo = { ms -> abPlayer.seekTo(ms) },
+                                onSetPlaybackSpeed = { speed -> abPlayer.setSpeed(speed) },
                                 onDismissPlayback = { abPlayer.release() },
                                 onRename = { item, newTitle ->
                                     scope.launch(Dispatchers.IO) {
@@ -557,9 +607,25 @@ class MainActivity : ComponentActivity() {
                                     val shouldAutoTranscribe = settings.autoTranscribeAfterProcessing &&
                                         WhisperModelManager(AppStorage.modelsDir(this@MainActivity), autoPreset).isInstalled()
                                     if (shouldAutoTranscribe) {
+                                        val transcribeWork = TranscriptionWorker.buildRequest(item.id)
                                         wm.beginWith(work)
-                                            .then(TranscriptionWorker.buildRequest(item.id))
+                                            .then(transcribeWork)
                                             .enqueue()
+                                        wm.getWorkInfoByIdLiveData(transcribeWork.id).observe(this@MainActivity) { tInfo ->
+                                            when (tInfo?.state) {
+                                                WorkInfo.State.SUCCEEDED -> {
+                                                    val outPath = tInfo.outputData.getString(TranscriptionWorker.KEY_TRANSCRIPT_PATH)
+                                                    val aiNote = tInfo.outputData.getString(TranscriptionWorker.KEY_AI_NOTE)?.takeIf { it.isNotBlank() }
+                                                    val name = outPath?.let { File(it).name } ?: "transcript"
+                                                    libraryStatus = if (aiNote != null) "Transcript saved: $name ($aiNote)" else "Transcript saved: $name"
+                                                }
+                                                WorkInfo.State.FAILED -> {
+                                                    val err = tInfo.outputData.getString(TranscriptionWorker.KEY_ERROR) ?: "Unknown error"
+                                                    errorDialog = "Transcription Failed" to err
+                                                }
+                                                else -> Unit
+                                            }
+                                        }
                                     } else {
                                         wm.enqueue(work)
                                     }
@@ -589,8 +655,9 @@ class MainActivity : ComponentActivity() {
                                                 }
                                             }
                                         } else if (info?.state == WorkInfo.State.FAILED) {
-                                            val err = info.outputData.getString(ProcessingWorker.KEY_ERROR)
-                                            libraryStatus = "Processing failed: ${err ?: "unknown error"}"
+                                            val err = info.outputData.getString(ProcessingWorker.KEY_ERROR) ?: "Unknown error"
+                                            libraryStatus = null
+                                            errorDialog = "Enhancement Failed" to err
                                         }
                                     }
                                     libraryStatus = "Processing queued for ${item.stem}"
@@ -617,8 +684,9 @@ class MainActivity : ComponentActivity() {
                                                         }
                                                     }
                                                     WorkInfo.State.FAILED -> {
-                                                        val err = info.outputData.getString(TranscriptionWorker.KEY_ERROR)
-                                                        libraryStatus = "Transcription failed: ${err ?: "unknown error"}"
+                                                        val err = info.outputData.getString(TranscriptionWorker.KEY_ERROR) ?: "Unknown error"
+                                                        libraryStatus = null
+                                                        errorDialog = "Transcription Failed" to err
                                                     }
                                                     else -> Unit
                                                 }
@@ -933,6 +1001,18 @@ class MainActivity : ComponentActivity() {
                                 )
                             }
                         }
+                        }
+                        errorDialog?.let { (title, message) ->
+                            androidx.compose.material3.AlertDialog(
+                                onDismissRequest = { errorDialog = null },
+                                title = { androidx.compose.material3.Text(title) },
+                                text = { androidx.compose.material3.Text(message) },
+                                confirmButton = {
+                                    androidx.compose.material3.TextButton(onClick = { errorDialog = null }) {
+                                        androidx.compose.material3.Text("OK")
+                                    }
+                                },
+                            )
                         }
                     }
                 }

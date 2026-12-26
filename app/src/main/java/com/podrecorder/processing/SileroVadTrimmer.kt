@@ -18,7 +18,7 @@ data class SampleInterval(val startSample: Long, val endSample: Long)
  */
 class SileroVadTrimmer(
     modelFile: File,
-    private val speechThreshold: Float = 0.35f,
+    private val speechThreshold: Float = 0.5f,
     private val paddingMs: Int = 250,
     private val minSilenceMs: Int = 750,
 ) : Closeable {
@@ -29,55 +29,75 @@ class SileroVadTrimmer(
         null
     }
     private var lstmState = Array(2) { Array(1) { FloatArray(128) } }
+    private var streamTotalSamples = 0L
+    private val streamRawIntervals = mutableListOf<SampleInterval>()
+    private var streamInSpeech = false
+    private var streamSpeechStart48k = 0L
+    private var streamCarry16k = FloatArray(0)
+    private var streamCarryStart48k = 0L
+
+    /** Feeds a 48 kHz mono chunk directly (e.g., right after HPF/denoiser) without writing an extra WAV. */
+    fun pushChunk48k(chunk: FloatArray, read: Int, isCancelled: () -> Boolean = { false }) {
+        val activeSession = session
+        if (activeSession != null && read > 0) {
+            val frameSize = VAD_FRAME_16K
+            val fresh16k = downsample48kTo16k(chunk, read)
+            val samples16k = if (streamCarry16k.isEmpty()) fresh16k else streamCarry16k + fresh16k
+            val basePos48k = if (streamCarry16k.isEmpty()) streamTotalSamples else streamCarryStart48k
+            var offset = 0
+            while (offset + frameSize <= samples16k.size) {
+                if (isCancelled()) return
+                val frame = samples16k.copyOfRange(offset, offset + frameSize)
+                val prob = runVadFrame(activeSession, frame, lstmState) { nextState -> lstmState = nextState }
+                val globalPos48k = basePos48k + offset.toLong() * 3L
+                if (prob >= speechThreshold && !streamInSpeech) {
+                    streamInSpeech = true
+                    streamSpeechStart48k = globalPos48k
+                } else if (prob < speechThreshold && streamInSpeech) {
+                    streamInSpeech = false
+                    streamRawIntervals.add(SampleInterval(streamSpeechStart48k, globalPos48k + frameSize * 3L))
+                }
+                offset += frameSize
+            }
+            streamCarry16k = if (offset < samples16k.size) samples16k.copyOfRange(offset, samples16k.size) else FloatArray(0)
+            streamCarryStart48k = basePos48k + offset.toLong() * 3L
+        }
+        streamTotalSamples += read
+    }
+
+    /** Finalizes a streaming [pushChunk48k] pass and returns `(totalSamples, keepIntervals)`. */
+    fun finishStream(): Pair<Long, List<SampleInterval>> {
+        if (session == null) {
+            return streamTotalSamples to listOf(SampleInterval(0L, streamTotalSamples))
+        }
+        if (streamInSpeech) {
+            streamRawIntervals.add(SampleInterval(streamSpeechStart48k, streamTotalSamples))
+            streamInSpeech = false
+        }
+        return streamTotalSamples to padAndMergeIntervals(
+            streamRawIntervals,
+            streamTotalSamples,
+            paddingMs,
+            48_000,
+            minSilenceMs,
+        )
+    }
 
     /** Streams a full 48 kHz mono WAV through Silero VAD to compute global padded keep intervals. */
     fun detectKeepIntervalsForFile(
         wavFile: File,
         isCancelled: () -> Boolean = { false },
     ): Pair<Long, List<SampleInterval>> {
-        val activeSession = session
-        var totalSamples = 0L
-        val rawIntervals = mutableListOf<SampleInterval>()
-        var inSpeech = false
-        var speechStart48k = 0L
-        val frameSize = VAD_FRAME_16K
-
         WavFloatReader(wavFile).use { reader ->
             val chunk = FloatArray(48_000)
             while (true) {
-                if (isCancelled()) return totalSamples to emptyList()
+                if (isCancelled()) return streamTotalSamples to emptyList()
                 val read = reader.readChunk(chunk)
                 if (read <= 0) break
-
-                if (activeSession != null) {
-                    val samples16k = downsample48kTo16k(chunk, read)
-                    var offset = 0
-                    while (offset + frameSize <= samples16k.size) {
-                        if (isCancelled()) return totalSamples to emptyList()
-                        val frame = samples16k.copyOfRange(offset, offset + frameSize)
-                        val prob = runVadFrame(activeSession, frame, lstmState) { nextState -> lstmState = nextState }
-                        val globalPos48k = totalSamples + offset.toLong() * 3L
-
-                        if (prob >= speechThreshold && !inSpeech) {
-                            inSpeech = true
-                            speechStart48k = globalPos48k
-                        } else if (prob < speechThreshold && inSpeech) {
-                            inSpeech = false
-                            rawIntervals.add(SampleInterval(speechStart48k, globalPos48k + frameSize * 3L))
-                        }
-                        offset += frameSize
-                    }
-                }
-                totalSamples += read
+                pushChunk48k(chunk, read, isCancelled)
             }
         }
-        if (activeSession == null) {
-            return totalSamples to listOf(SampleInterval(0L, totalSamples))
-        }
-        if (inSpeech) {
-            rawIntervals.add(SampleInterval(speechStart48k, totalSamples))
-        }
-        return totalSamples to padAndMergeIntervals(rawIntervals, totalSamples, paddingMs, 48_000, minSilenceMs)
+        return finishStream()
     }
 
     fun detectKeepIntervals48k(
@@ -162,7 +182,7 @@ class SileroVadTrimmer(
             return dst
         }
 
-        /** Expands speech intervals by [paddingMs], bridges natural pauses shorter than [minSilenceMs], and merges overlaps. */
+        /** Bridges raw silence gaps shorter than [minSilenceMs], then expands kept speech intervals by [paddingMs] and merges overlaps. */
         fun padAndMergeIntervals(
             intervals: List<SampleInterval>,
             totalSamples: Long,
@@ -173,19 +193,28 @@ class SileroVadTrimmer(
             if (intervals.isEmpty() || totalSamples <= 0L) return emptyList()
             val padSamples = (paddingMs.toLong() * sampleRate) / 1000L
             val minGapSamples = (minSilenceMs.toLong() * sampleRate) / 1000L
-            val padded = intervals
-                .map {
-                    SampleInterval(
-                        startSample = (it.startSample - padSamples).coerceAtLeast(0L),
-                        endSample = (it.endSample + padSamples).coerceAtMost(totalSamples),
-                    )
-                }
-                .sortedBy { it.startSample }
+            val sorted = intervals.sortedBy { it.startSample }
 
+            val bridged = mutableListOf(sorted.first())
+            for (next in sorted.drop(1)) {
+                val prev = bridged.last()
+                if (next.startSample - prev.endSample <= minGapSamples) {
+                    bridged[bridged.lastIndex] = SampleInterval(prev.startSample, maxOf(prev.endSample, next.endSample))
+                } else {
+                    bridged.add(next)
+                }
+            }
+
+            val padded = bridged.map {
+                SampleInterval(
+                    startSample = (it.startSample - padSamples).coerceAtLeast(0L),
+                    endSample = (it.endSample + padSamples).coerceAtMost(totalSamples),
+                )
+            }
             val merged = mutableListOf(padded.first())
             for (next in padded.drop(1)) {
                 val prev = merged.last()
-                if (next.startSample <= prev.endSample + minGapSamples) {
+                if (next.startSample <= prev.endSample) {
                     merged[merged.lastIndex] = SampleInterval(prev.startSample, maxOf(prev.endSample, next.endSample))
                 } else {
                     merged.add(next)

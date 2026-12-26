@@ -85,7 +85,12 @@ fun RecordScreen(
     micCheckLiveDbfs: Float = -96f,
     micCheckResult: MicCheckResult? = null,
     headroomLabel: String = "",
+    denoiserEnabled: Boolean = false,
+    denoiserInstalled: Boolean = false,
     onCheckMic: () -> Unit = {},
+    onDismissMicCheck: () -> Unit = {},
+    onEnableDenoiser: () -> Unit = {},
+    onOpenSettings: () -> Unit = {},
     onSelectMic: (MicOption) -> Unit = {},
     onStartRecording: () -> Unit,
     onPause: () -> Unit,
@@ -335,32 +340,6 @@ fun RecordScreen(
                         modifier = Modifier.fillMaxWidth(0.55f),
                     )
                 }
-            } else {
-                micCheckResult?.let { res ->
-                    val color = when {
-                        res.isClipping -> GoszColors.OnAirCrimson
-                        res.rmsDbfs > -42f -> GoszColors.ElectricViolet
-                        else -> GoszColors.AcidLime
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = color.copy(alpha = 0.14f),
-                        border = BorderStroke(1.dp, color.copy(alpha = 0.55f)),
-                        modifier = Modifier.padding(bottom = 10.dp),
-                    ) {
-                        Text(
-                            text = "${res.verdict} (${String.format(Locale.US, "%.0f", res.rmsDbfs)} dBFS)",
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontFamily = JetBrainsMonoFamily,
-                                fontFeatureSettings = "tnum",
-                            ),
-                            color = color,
-                            modifier = Modifier
-                                .padding(horizontal = 12.dp, vertical = 6.dp)
-                                .semantics { liveRegion = LiveRegionMode.Polite },
-                        )
-                    }
-                }
             }
             AssistChip(
                 onClick = onCheckMic,
@@ -397,6 +376,81 @@ fun RecordScreen(
                         micText
                     },
                 )
+            },
+        )
+    }
+
+    micCheckResult?.let { res ->
+        val isNoisy = res.rmsDbfs > -42f
+        val accentColor = when {
+            res.isClipping -> GoszColors.OnAirCrimson
+            isNoisy -> GoszColors.ElectricViolet
+            else -> GoszColors.AcidLime
+        }
+        val showDenoiserOffer = isNoisy && !denoiserEnabled
+        AlertDialog(
+            onDismissRequest = onDismissMicCheck,
+            title = { Text("Mic Check Result") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = res.verdict,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = accentColor,
+                    )
+                    Text(
+                        text = String.format(
+                            Locale.US,
+                            "Noise floor: %.1f dBFS  •  Peak: %.1f dBFS",
+                            res.rmsDbfs,
+                            res.peakDbfs,
+                        ),
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontFamily = JetBrainsMonoFamily,
+                            fontFeatureSettings = "tnum",
+                        ),
+                        color = GoszColors.CloudWhite,
+                    )
+                    if (showDenoiserOffer) {
+                        Text(
+                            text = if (denoiserInstalled) {
+                                "Background noise is high. Would you like to enable AI Speech Enhancement (DeepFilterNet3)?"
+                            } else {
+                                "Background noise is high. Download DeepFilterNet3 in Settings to reduce noise during processing."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = GoszColors.CoolAsh,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                if (showDenoiserOffer) {
+                    TextButton(
+                        onClick = {
+                            if (denoiserInstalled) onEnableDenoiser() else onOpenSettings()
+                            onDismissMicCheck()
+                        },
+                    ) {
+                        Text(
+                            if (denoiserInstalled) "Enable DeepFilterNet3" else "Open Settings",
+                            color = GoszColors.AcidLime,
+                        )
+                    }
+                } else {
+                    TextButton(onClick = onDismissMicCheck) {
+                        Text("OK", color = GoszColors.HeritageBlue)
+                    }
+                }
+            },
+            dismissButton = if (showDenoiserOffer) {
+                {
+                    TextButton(onClick = onDismissMicCheck) {
+                        Text("Dismiss")
+                    }
+                }
+            } else {
+                null
             },
         )
     }
@@ -715,7 +769,7 @@ private fun RoundRecordButton(
     contentDescription: String,
     isStopShape: Boolean,
     holdToTrigger: Boolean = false,
-    holdDurationMs: Long = 600L,
+    holdDurationMs: Long = 450L,
     onEarlyRelease: () -> Unit = {},
     onClick: () -> Unit,
 ) {
