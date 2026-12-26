@@ -556,11 +556,11 @@ class MainActivity : ComponentActivity() {
                                 onDelete = { item ->
                                     abPlayer.stopIfPlaying(item.id)
                                     scope.launch(Dispatchers.IO) {
-                                        listOfNotNull(
-                                            item.rawWavPath,
-                                            item.processedPath,
-                                            item.transcriptPath,
-                                        ).forEach { File(it).delete() }
+                                        AppStorage.deleteRecordingArtifacts(
+                                            context = this@MainActivity,
+                                            item = item,
+                                            safTreeUriString = settings.exportFolderUri,
+                                        )
                                         db.recordingDao().delete(item)
                                     }
                                     libraryStatus = "Deleted ${item.stem}"
