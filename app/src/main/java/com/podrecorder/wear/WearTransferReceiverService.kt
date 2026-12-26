@@ -20,10 +20,10 @@ import com.podrecorder.capture.AudioImporter
 import com.podrecorder.data.AppStorage
 import com.podrecorder.data.RecordingDatabase
 import com.podrecorder.data.RecordingEntity
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import java.io.File
@@ -35,21 +35,20 @@ import java.io.File
  */
 class WearTransferReceiverService : WearableListenerService() {
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-
     override fun onChannelOpened(channel: ChannelClient.Channel) {
         super.onChannelOpened(channel)
         if (!channel.path.startsWith(TRANSFER_PATH_PREFIX)) return
 
+        val appCtx = applicationContext
         val rawName = channel.path.removePrefix(TRANSFER_PATH_PREFIX).substringBefore('/')
         val stem = rawName.substringBeforeLast('.')
             .replace(Regex("[^A-Za-z0-9._-]+"), "_")
             .trim('_')
             .ifBlank { "wear_${System.currentTimeMillis()}" }
 
-        scope.launch {
-            val channelClient = Wearable.getChannelClient(this@WearTransferReceiverService)
-            val tempDir = File(cacheDir, "wear_rx_${System.nanoTime()}").apply { mkdirs() }
+        processScope.launch {
+            val channelClient = Wearable.getChannelClient(appCtx)
+            val tempDir = File(appCtx.cacheDir, "wear_rx_${System.nanoTime()}").apply { mkdirs() }
             val tempFile = File(tempDir, "$stem.wav")
             try {
                 channelClient.getInputStream(channel).await().use { input ->
@@ -60,11 +59,11 @@ class WearTransferReceiverService : WearableListenerService() {
                 check(tempFile.exists() && tempFile.length() > 44L) { "Empty transfer" }
 
                 val imported = AudioImporter.importToCanonicalWav(
-                    context = this@WearTransferReceiverService,
+                    context = appCtx,
                     uri = Uri.fromFile(tempFile),
-                    recordingsDir = AppStorage.rawDir(this@WearTransferReceiverService),
+                    recordingsDir = AppStorage.rawDir(appCtx),
                 )
-                val db = RecordingDatabase.getInstance(this@WearTransferReceiverService)
+                val db = RecordingDatabase.getInstance(appCtx)
                 db.recordingDao().upsert(
                     RecordingEntity(
                         stem = imported.stem,
@@ -73,13 +72,15 @@ class WearTransferReceiverService : WearableListenerService() {
                         micLabel = "Wear OS",
                     ),
                 )
-                sendAck(channel.nodeId, ACK_PATH, stem)
-                runCatching { showReceivedNotification(imported.stem, imported.durationMs) }
+                sendAck(appCtx, channel.nodeId, ACK_PATH, stem)
+                runCatching { showReceivedNotification(appCtx, imported.stem, imported.durationMs) }
                 Log.i(TAG, "Imported Wear OS recording: ${imported.stem} (${imported.durationMs} ms)")
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (t: Throwable) {
                 Log.e(TAG, "Failed to receive Wear OS recording $stem", t)
                 val reason = (t.message ?: t.javaClass.simpleName).take(80)
-                sendAck(channel.nodeId, NACK_PATH, "$stem|$reason")
+                sendAck(appCtx, channel.nodeId, NACK_PATH, "$stem|$reason")
             } finally {
                 tempDir.deleteRecursively()
                 runCatching { channelClient.close(channel) }
@@ -87,24 +88,24 @@ class WearTransferReceiverService : WearableListenerService() {
         }
     }
 
-    private suspend fun sendAck(nodeId: String, path: String, stem: String) {
+    private suspend fun sendAck(context: android.content.Context, nodeId: String, path: String, payload: String) {
         runCatching {
-            Wearable.getMessageClient(this@WearTransferReceiverService)
-                .sendMessage(nodeId, path, stem.toByteArray(Charsets.UTF_8))
+            Wearable.getMessageClient(context)
+                .sendMessage(nodeId, path, payload.toByteArray(Charsets.UTF_8))
                 .await()
         }.onFailure {
-            Log.w(TAG, "Failed to send $path for $stem", it)
+            Log.w(TAG, "Failed to send $path for $payload", it)
         }
     }
 
-    private fun showReceivedNotification(stem: String, durationMs: Long) {
+    private fun showReceivedNotification(context: android.content.Context, stem: String, durationMs: Long) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            ContextCompat.checkSelfPermission(this, android.Manifest.permission.POST_NOTIFICATIONS)
+            ContextCompat.checkSelfPermission(context, android.Manifest.permission.POST_NOTIFICATIONS)
             != PackageManager.PERMISSION_GRANTED
         ) {
             return
         }
-        val nm = getSystemService(NotificationManager::class.java) ?: return
+        val nm = context.getSystemService(NotificationManager::class.java) ?: return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             nm.createNotificationChannel(
                 NotificationChannel(
@@ -115,16 +116,16 @@ class WearTransferReceiverService : WearableListenerService() {
             )
         }
         val openIntent = PendingIntent.getActivity(
-            this,
+            context,
             stem.hashCode(),
-            Intent(this, MainActivity::class.java).apply {
+            Intent(context, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         val totalSec = durationMs / 1000L
         val durText = String.format(java.util.Locale.US, "%02d:%02d", totalSec / 60L, totalSec % 60L)
-        val notif = NotificationCompat.Builder(this, NOTIF_CHANNEL_ID)
+        val notif = NotificationCompat.Builder(context, NOTIF_CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher_round)
             .setContentTitle("Watch recording saved")
             .setContentText("$stem ($durText) added to Library")
@@ -137,8 +138,9 @@ class WearTransferReceiverService : WearableListenerService() {
     override fun onMessageReceived(messageEvent: MessageEvent) {
         super.onMessageReceived(messageEvent)
         if (messageEvent.path != SYNC_REQUEST_PATH) return
-        scope.launch {
-            val db = RecordingDatabase.getInstance(this@WearTransferReceiverService)
+        val appCtx = applicationContext
+        processScope.launch {
+            val db = RecordingDatabase.getInstance(appCtx)
             val stems = db.recordingDao().getAll()
                 .filter { it.micLabel.equals("Wear OS", ignoreCase = true) }
                 .flatMap { rec ->
@@ -148,7 +150,7 @@ class WearTransferReceiverService : WearableListenerService() {
                 .distinct()
             val payload = stems.joinToString("\n").toByteArray(Charsets.UTF_8)
             runCatching {
-                Wearable.getMessageClient(this@WearTransferReceiverService)
+                Wearable.getMessageClient(appCtx)
                     .sendMessage(messageEvent.sourceNodeId, SYNC_RESPONSE_PATH, payload)
                     .await()
             }.onFailure {
@@ -157,13 +159,10 @@ class WearTransferReceiverService : WearableListenerService() {
         }
     }
 
-    override fun onDestroy() {
-        scope.cancel()
-        super.onDestroy()
-    }
-
     companion object {
         private const val TAG = "WearTransferReceiver"
+        // Process-scoped so Play Services unbinding WearableListenerService never cancels active transfers/syncs.
+        private val processScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         const val TRANSFER_PATH_PREFIX = "/podrecorder/transfer/"
         const val ACK_PATH = "/podrecorder/ack"
         const val NACK_PATH = "/podrecorder/nack"
