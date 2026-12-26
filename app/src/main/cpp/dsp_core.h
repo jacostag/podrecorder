@@ -62,11 +62,11 @@ struct Biquad {
     }
 };
 
-/** 2nd-order Butterworth high-pass biquad (default 80 Hz at 48 kHz). */
+/** 2nd-order Butterworth high-pass biquad (default 100 Hz at 48 kHz). */
 struct HighPassFilter {
     Biquad bq;
 
-    explicit HighPassFilter(double sampleRate = 48000.0, double cutoffHz = 80.0) {
+    explicit HighPassFilter(double sampleRate = 48000.0, double cutoffHz = 100.0) {
         const double omega = 2.0 * kPi * cutoffHz / sampleRate;
         const double sn = std::sin(omega);
         const double cs = std::cos(omega);
@@ -84,17 +84,17 @@ struct HighPassFilter {
 };
 
 /**
- * Subtle 2-band broadcast voice EQ:
- *  -2.0 dB bell at 300 Hz (Q = 1.2) reduces phone-mic boxiness/mud
- *  +1.5 dB bell at 3.5 kHz (Q = 1.0) adds speech intelligibility/presence
+ * Subtle 2-band broadcast voice EQ (applied post-dynamics so presence lift never pumps the compressor):
+ *  -1.5 dB bell at 300 Hz (Q = 1.2) reduces phone-mic boxiness/mud
+ *  +1.0 dB bell at 3.5 kHz (Q = 1.0) adds speech intelligibility/presence
  */
 struct VoiceEq {
     Biquad deMud;
     Biquad presence;
 
     explicit VoiceEq(double sampleRate = 48000.0)
-        : deMud(Biquad::peakingEq(sampleRate, 300.0, 1.2, -2.0)),
-          presence(Biquad::peakingEq(sampleRate, 3500.0, 1.0, 1.5)) {}
+        : deMud(Biquad::peakingEq(sampleRate, 300.0, 1.2, -1.5)),
+          presence(Biquad::peakingEq(sampleRate, 3500.0, 1.0, 1.0)) {}
 
     void process(float* samples, size_t count) {
         for (size_t i = 0; i < count; ++i) {
@@ -158,12 +158,25 @@ struct DeEsser {
 };
 
 /**
- * Dual-stage broadcast voice compressor:
- *  Stage 1: Gentle RMS leveler (-20 dBFS, 2.5:1, 8 dB soft knee, 15 ms / 150 ms) evens speech loudness.
- *  Stage 2: Fast peak tamer (-9 dBFS, 4.0:1, 6 dB soft knee, 1.5 ms / 50 ms) catches vocal plosives
+ * Broadcast voice dynamics (expander + dual-stage compressor):
+ *  Stage 0: Gentle downward expander (-44 dBFS, 2.0:1, max -8 dB, 5 ms / 80 ms hold / 120 ms)
+ *           keeps background floor from pumping during pauses without hard-gating speech tails.
+ *  Stage 1: Gentle RMS leveler (-20 dBFS, 2.2:1, 8 dB soft knee, 15 ms / 150 ms) evens speech loudness.
+ *  Stage 2: Fast peak tamer (-9 dBFS, 3.5:1, 6 dB soft knee, 1.5 ms / 50 ms) catches vocal plosives
  *           smoothly BEFORE the lookahead limiter so the limiter never gets slammed.
  */
 struct SingleBandCompressor {
+    double expThresholdDb;
+    double expRatio;
+    double expMaxAttenDb;
+    double expAttack;
+    double expRelease;
+    double expSmooth;
+    size_t expHoldSamples;
+    size_t expHoldCounter = 0;
+    double expEnvSq = 0.0;
+    double expGainDb = 0.0;
+
     double rmsThresholdDb;
     double rmsRatio;
     double rmsKneeDb;
@@ -181,16 +194,29 @@ struct SingleBandCompressor {
     explicit SingleBandCompressor(
         double sampleRate = 48000.0,
         double rmsThresholdDb = -20.0,
-        double rmsRatio = 2.5,
+        double rmsRatio = 2.2,
         double rmsKneeDb = 8.0,
         double rmsAttackMs = 15.0,
         double rmsReleaseMs = 150.0,
         double peakThresholdDb = -9.0,
-        double peakRatio = 4.0,
+        double peakRatio = 3.5,
         double peakKneeDb = 6.0,
         double peakAttackMs = 1.5,
-        double peakReleaseMs = 50.0
-    ) : rmsThresholdDb(rmsThresholdDb),
+        double peakReleaseMs = 50.0,
+        double expThresholdDb = -44.0,
+        double expRatio = 2.0,
+        double expMaxAttenDb = 8.0,
+        double expAttackMs = 5.0,
+        double expReleaseMs = 120.0,
+        double expHoldMs = 80.0
+    ) : expThresholdDb(expThresholdDb),
+        expRatio(expRatio),
+        expMaxAttenDb(expMaxAttenDb),
+        expAttack(std::exp(-1.0 / (sampleRate * expAttackMs * 0.001))),
+        expRelease(std::exp(-1.0 / (sampleRate * expReleaseMs * 0.001))),
+        expSmooth(std::exp(-1.0 / (sampleRate * 0.015))),
+        expHoldSamples(static_cast<size_t>(sampleRate * expHoldMs * 0.001)),
+        rmsThresholdDb(rmsThresholdDb),
         rmsRatio(rmsRatio),
         rmsKneeDb(rmsKneeDb),
         rmsAttack(std::exp(-1.0 / (sampleRate * rmsAttackMs * 0.001))),
@@ -217,6 +243,25 @@ struct SingleBandCompressor {
         for (size_t i = 0; i < count; ++i) {
             double x = static_cast<double>(samples[i]);
 
+            // Stage 0: Gentle downward expander on quiet pauses
+            const double sq0 = x * x;
+            const double c0 = sq0 > expEnvSq ? expAttack : expRelease;
+            expEnvSq = c0 * expEnvSq + (1.0 - c0) * sq0;
+            const double expRmsDb = 20.0 * std::log10(std::sqrt(expEnvSq + 1e-18));
+            double targetAttenDb = 0.0;
+            if (expRmsDb >= expThresholdDb) {
+                expHoldCounter = expHoldSamples;
+            } else if (expHoldCounter > 0) {
+                expHoldCounter--;
+            } else {
+                targetAttenDb = std::min(expMaxAttenDb, (expThresholdDb - expRmsDb) * (1.0 - 1.0 / expRatio));
+            }
+            const double targetExpGainDb = -targetAttenDb;
+            const double gc0 = targetExpGainDb > expGainDb ? expAttack : expSmooth;
+            expGainDb = gc0 * expGainDb + (1.0 - gc0) * targetExpGainDb;
+            x *= std::pow(10.0, expGainDb / 20.0);
+
+            // Stage 1: RMS leveler
             const double sq = x * x;
             const double c1 = sq > envSq ? rmsAttack : rmsRelease;
             envSq = c1 * envSq + (1.0 - c1) * sq;
@@ -224,6 +269,7 @@ struct SingleBandCompressor {
             const double gr1 = softKneeReductionDb(rmsDb, rmsThresholdDb, rmsRatio, rmsKneeDb);
             x *= std::pow(10.0, -gr1 / 20.0);
 
+            // Stage 2: Peak tamer
             const double absX = std::fabs(x);
             const double c2 = absX > peakEnv ? peakAttack : peakRelease;
             peakEnv = c2 * peakEnv + (1.0 - c2) * absX;

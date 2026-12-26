@@ -32,10 +32,10 @@ data class ProcessingStats(
 
 /**
  * Non-destructive offline broadcast mastering pipeline:
- *   Pass 1: 80 Hz HPF -> optional DeepFilterNet3 -> optional 2-band Voice EQ -> -6 dB staging + LUFS measure
- *   Pass 2: Pre-level gain -> optional De-Esser -> optional Dual-Stage Compressor -> post-dynamics LUFS measure
- *   Pass 3: Residual LUFS trim (within ±0.5 LUFS of target) -> 10 ms / 25 ms hold true-peak limiter (-2.0 dBTP)
- *           -> optional global crossfaded Silero VAD -> FLAME CBR MP3 or 24-bit WAV
+ *   Pass 1: 100 Hz HPF -> optional DeepFilterNet3 -> optional Silero VAD detect -> -6 dB staging + LUFS measure
+ *   Pass 2a: Pre-level gain -> optional De-Esser -> optional Expander + Dual-Stage Compressor -> optional Voice EQ -> post-dynamics LUFS measure
+ *   Pass 2b: Residual LUFS trim (within ±0.5 LUFS of target) -> 10 ms / 25 ms hold true-peak limiter (-2.0 dBTP)
+ *            -> optional global crossfaded Silero VAD -> FLAME CBR MP3 or 24-bit WAV
  */
 object AudioProcessingPipeline {
 
@@ -72,7 +72,7 @@ object AudioProcessingPipeline {
         val tempFinal = File(rawWav.parentFile, ".tmp_${finalOut.name}")
 
         try {
-            val hpfHandle = if (config.enableHighPass) NativeDsp.nativeCreateHpf(48_000.0, 80.0) else 0L
+            val hpfHandle = if (config.enableHighPass) NativeDsp.nativeCreateHpf(48_000.0, 100.0) else 0L
             val eqHandle = if (config.enableVoiceEq) NativeDsp.nativeCreateVoiceEq(48_000.0) else 0L
             val deEsserHandle = if (config.enableDeEsser) NativeDsp.nativeCreateDeEsser(48_000.0) else 0L
             val compHandle = if (config.enableCompressor) NativeDsp.nativeCreateCompressor(48_000.0) else 0L
@@ -93,7 +93,7 @@ object AudioProcessingPipeline {
                 val needsVad = config.enableSilenceTrim && sileroModelFile != null && sileroModelFile.exists()
                 val vadDetector = if (needsVad) SileroVadTrimmer(sileroModelFile!!) else null
                 val vadResult = try {
-                    // Pass 1: clean rumble -> optional DeepFilterNet3 -> optional Silero VAD detect -> optional Voice EQ -> measure loudness & peak.
+                    // Pass 1: clean rumble -> optional DeepFilterNet3 -> optional Silero VAD detect -> measure loudness & peak.
                     WavFloatReader(rawWav).use { reader ->
                         WavFloatWriter(tempWav, reader.sampleRate, reader.channels).use { writer ->
                             val chunk = FloatArray(CHUNK_SAMPLES)
@@ -108,7 +108,6 @@ object AudioProcessingPipeline {
                                     System.arraycopy(cleaned, 0, chunk, 0, minOf(read, cleaned.size))
                                 }
                                 vadDetector?.pushChunk48k(chunk, read, isCancelled)
-                                if (eqHandle != 0L) NativeDsp.nativeProcessVoiceEq(eqHandle, chunk, read)
 
                                 for (i in 0 until read) {
                                     val v = chunk[i] * PASS1_HEADROOM_SCALE
@@ -156,10 +155,10 @@ object AudioProcessingPipeline {
                 }
 
                 try {
-                    val runPostDynTrim = config.enableLoudnessNorm && (config.enableCompressor || config.enableDeEsser)
+                    val runPostDynTrim = config.enableLoudnessNorm && (config.enableCompressor || config.enableDeEsser || config.enableVoiceEq)
                     if (runPostDynTrim) {
-                        // Pass 2a: pre-level -> de-esser -> compressor (staged at -6 dB to avoid intermediate clip)
-                        // and measure post-dynamics integrated loudness so final export hits exact target LUFS.
+                        // Pass 2a: pre-level -> de-esser -> expander/compressor -> post-dynamics voice EQ
+                        // (staged at -6 dB to avoid intermediate clip) and measure post-dynamics LUFS.
                         WavFloatReader(tempWav).use { reader ->
                             WavFloatWriter(dynWav, reader.sampleRate, reader.channels).use { writer ->
                                 val chunk = FloatArray(CHUNK_SAMPLES)
@@ -171,6 +170,7 @@ object AudioProcessingPipeline {
                                     if (gainDb != 0.0) NativeDsp.nativeApplyGain(chunk, read, gainDb)
                                     if (deEsserHandle != 0L) NativeDsp.nativeProcessDeEsser(deEsserHandle, chunk, read)
                                     if (compHandle != 0L) NativeDsp.nativeProcessCompressor(compHandle, chunk, read)
+                                    if (eqHandle != 0L) NativeDsp.nativeProcessVoiceEq(eqHandle, chunk, read)
                                     NativeDsp.nativeAddFramesEbur128(eburPostDyn, chunk, read)
                                     for (i in 0 until read) chunk[i] *= PASS1_HEADROOM_SCALE
                                     writer.writeChunk(chunk, read)
@@ -221,6 +221,7 @@ object AudioProcessingPipeline {
                                     if (gainDb != 0.0) NativeDsp.nativeApplyGain(chunk, read, gainDb)
                                     if (deEsserHandle != 0L) NativeDsp.nativeProcessDeEsser(deEsserHandle, chunk, read)
                                     if (compHandle != 0L) NativeDsp.nativeProcessCompressor(compHandle, chunk, read)
+                                    if (eqHandle != 0L) NativeDsp.nativeProcessVoiceEq(eqHandle, chunk, read)
                                     if (limiterHandle != 0L) NativeDsp.nativeProcessLimiter(limiterHandle, chunk, read)
                                     NativeDsp.nativeAddFramesEbur128(eburFinal, chunk, read)
                                     for (i in 0 until read) {

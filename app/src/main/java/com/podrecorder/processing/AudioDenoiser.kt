@@ -119,7 +119,6 @@ class DeepFilterNet3Denoiser(
     private val unitState = FloatArray(NB_DF) { 0.001f - 0.0009f * it / (NB_DF - 1).toFloat() }
     private val alphaNorm = exp(-HOP_SIZE.toDouble() / SAMPLE_RATE / 1.0).toFloat()
     private var prevInputTail = FloatArray(0)
-    private var prevOutputTail = FloatArray(0)
 
     init {
         if (modelManager.isInstalled()) {
@@ -179,21 +178,21 @@ class DeepFilterNet3Denoiser(
                     bin++
                 }
                 val db = 10f * ln((power / width) + 1e-10f) / LN10
-                localMean[b] = alphaNorm * localMean[b] + (1f - alphaNorm) * db
+                if (t >= ctxFrames) {
+                    localMean[b] = alphaNorm * localMean[b] + (1f - alphaNorm) * db
+                }
                 rawErb[t][b] = (db - localMean[b]) / 40f
             }
             for (f in 0 until NB_DF) {
                 val re = specRe[t][f]
                 val im = specIm[t][f]
                 val mag = sqrt(re * re + im * im)
-                localUnit[f] = alphaNorm * localUnit[f] + (1f - alphaNorm) * mag
+                if (t >= ctxFrames) {
+                    localUnit[f] = alphaNorm * localUnit[f] + (1f - alphaNorm) * mag
+                }
                 val denom = sqrt(localUnit[f]) + 1e-8f
                 rawSpecRe[t][f] = re / denom
                 rawSpecIm[t][f] = im / denom
-            }
-            if (t == numFrames - 1 - ctxFrames.coerceAtMost(0)) {
-                System.arraycopy(localMean, 0, meanState, 0, NB_ERB)
-                System.arraycopy(localUnit, 0, unitState, 0, NB_DF)
             }
         }
         System.arraycopy(localMean, 0, meanState, 0, NB_ERB)
@@ -279,23 +278,11 @@ class DeepFilterNet3Denoiser(
         val fullOut = Stft960.synthesize(enhancedRe, enhancedIm, combined.size)
         val out = fullOut.copyOfRange(ctxLen, ctxLen + length)
 
-        // Blend 15% dry signal (~16.5 dB attenuation limit, matching DeepFilterNet3 --atten-lim-db 15)
-        // to preserve vocal air and room naturalness instead of sounding vacuum-sealed.
+        // Blend 8% dry signal (~22 dB attenuation limit) — benchmark sweet spot across clean to heavy noise
+        // that drops pause floors -5.4 dB quieter than 15% dry while keeping vocal air and Whisper accuracy intact.
         for (i in 0 until length) {
             out[i] = out[i] * WET_MIX + samples48k[i] * DRY_MIX
         }
-
-        // Smooth 10 ms raised-cosine blend at the chunk seam prevents any step tick between chunks.
-        val seamLen = minOf(SEAM_CROSSFADE_SAMPLES, prevOutputTail.size, out.size)
-        if (seamLen > 1) {
-            val tailStart = prevOutputTail.size - seamLen
-            for (i in 0 until seamLen) {
-                val w = (0.5 * (1.0 - cos(PI * i / (seamLen - 1)))).toFloat()
-                out[i] = prevOutputTail[tailStart + i] * (1f - w) + out[i] * w
-            }
-        }
-        val saveTail = minOf(SEAM_CROSSFADE_SAMPLES, out.size)
-        prevOutputTail = out.copyOfRange(out.size - saveTail, out.size)
         return out
     }
 
@@ -317,9 +304,8 @@ class DeepFilterNet3Denoiser(
         const val DF_LOOKAHEAD = 2
         const val CONV_LOOKAHEAD = 2
         const val OVERLAP_CONTEXT_SAMPLES = HOP_SIZE * 6 // 60 ms seamless chunk overlap
-        const val SEAM_CROSSFADE_SAMPLES = HOP_SIZE // 10 ms raised-cosine seam blend
-        private const val WET_MIX = 0.85f
-        private const val DRY_MIX = 0.15f
+        private const val WET_MIX = 0.92f
+        private const val DRY_MIX = 0.08f
         private val LN10 = ln(10f)
 
         /** Computes 32 ERB band widths summing exactly to [fftSize] / 2 + 1 (481 bins). */

@@ -16,11 +16,11 @@ int main() {
     constexpr double sr = 48000.0;
     constexpr size_t n = 48000 * 2;
 
-    // 1. 80 Hz HPF strongly attenuates 30 Hz rumble.
+    // 1. 100 Hz HPF strongly attenuates 30 Hz rumble.
     std::vector<float> rumble(n);
     for (size_t i = 0; i < n; ++i) rumble[i] = 0.5f * std::sin(2.0 * podrecorder::dsp::kPi * 30.0 * i / sr);
     const float rumbleBefore = rms(rumble, 24000);
-    podrecorder::dsp::HighPassFilter hpf(sr, 80.0);
+    podrecorder::dsp::HighPassFilter hpf(sr, 100.0);
     hpf.process(rumble.data(), rumble.size());
     const float rumbleAfter = rms(rumble, 24000);
     assert(rumbleAfter < rumbleBefore * 0.2f);
@@ -97,7 +97,7 @@ int main() {
     assert(std::fabs(crestRatio - 1.4142) < 0.015);
     std::printf("95Hz voice limiter purity: max=%.4f crest=%.4f (pure sine=1.4142)\n", maxVoice, crestRatio);
 
-    // 6. VoiceEq: gently cuts 300 Hz mud and boosts 3.5 kHz presence.
+    // 6. VoiceEq: gently cuts 300 Hz mud (-1.5 dB) and boosts 3.5 kHz presence (+1.0 dB).
     std::vector<float> mud(n), pres(n);
     for (size_t i = 0; i < n; ++i) {
         mud[i] = 0.3f * std::sin(2.0 * podrecorder::dsp::kPi * 300.0 * i / sr);
@@ -108,8 +108,8 @@ int main() {
     podrecorder::dsp::VoiceEq eq1(sr), eq2(sr);
     eq1.process(mud.data(), mud.size());
     eq2.process(pres.data(), pres.size());
-    assert(rms(mud, 24000) < mudBefore * 0.85f);
-    assert(rms(pres, 24000) > presBefore * 1.12f);
+    assert(rms(mud, 24000) < mudBefore * 0.88f);
+    assert(rms(pres, 24000) > presBefore * 1.09f);
 
     // 7. Split-band DeEsser: attenuates loud 7 kHz sibilance while leaving 400 Hz speech untouched.
     std::vector<float> sib(n), body(n);
@@ -124,6 +124,22 @@ int main() {
     ds2.process(body.data(), body.size());
     assert(rms(sib, 24000) < sibBefore * 0.72f);
     assert(std::fabs(rms(body, 24000) - bodyBefore) < bodyBefore * 0.02f);
+
+    // 8. Downward expander inside SingleBandCompressor attenuates -56 dBFS pause floor while leaving -26 dBFS speech untouched.
+    std::vector<float> floorNoise(n), normalVoice(n);
+    const float floorAmp = static_cast<float>(std::pow(10.0, -56.0 / 20.0));
+    const float voiceAmp = static_cast<float>(std::pow(10.0, -26.0 / 20.0));
+    for (size_t i = 0; i < n; ++i) {
+        floorNoise[i] = floorAmp * std::sin(2.0 * podrecorder::dsp::kPi * 500.0 * i / sr);
+        normalVoice[i] = voiceAmp * std::sin(2.0 * podrecorder::dsp::kPi * 500.0 * i / sr);
+    }
+    const float floorBefore = rms(floorNoise, 24000);
+    const float nvBefore = rms(normalVoice, 24000);
+    podrecorder::dsp::SingleBandCompressor exp1(sr), exp2(sr);
+    exp1.process(floorNoise.data(), floorNoise.size());
+    exp2.process(normalVoice.data(), normalVoice.size());
+    assert(rms(floorNoise, 24000) < floorBefore * 0.65f);
+    assert(std::fabs(rms(normalVoice, 24000) - nvBefore) < nvBefore * 0.03f);
 
     ebur128_destroy(&st);
     ebur128_destroy(&st2);

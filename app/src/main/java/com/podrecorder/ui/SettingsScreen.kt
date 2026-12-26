@@ -265,10 +265,10 @@ fun SettingsScreen(
             expanded = if (isSearching) true else expandProcessing,
             onToggle = { expandProcessing = !expandProcessing },
         ) {
-            ToggleRow("High-pass filter (80 Hz)", settings.enableHighPass) { v ->
+            ToggleRow("High-pass filter (100 Hz)", settings.enableHighPass) { v ->
                 onUpdateSettings { it.copy(enableHighPass = v) }
             }
-            ToggleRow("Broadcast Voice EQ (-2 dB mud / +1.5 dB presence)", settings.enableVoiceEq) { v ->
+            ToggleRow("Broadcast Voice EQ (-1.5 dB mud / +1.0 dB presence)", settings.enableVoiceEq) { v ->
                 onUpdateSettings { it.copy(enableVoiceEq = v) }
             }
             ToggleRow("Compressor", settings.enableCompressor) { v ->
