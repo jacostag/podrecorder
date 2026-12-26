@@ -17,6 +17,9 @@
 -keep class com.google.mlkit.common.** { *; }
 -keep class com.google.android.apps.aicore.** { *; }
 
+# Preserve Wear OS Data Layer receiver service from R8 stripping
+-keep class com.podrecorder.wear.** { *; }
+
 # Silence optional warnings from OkHttp / Commons Compress
 -dontwarn okhttp3.**
 -dontwarn okio.**

@@ -26,7 +26,7 @@ object WearTransferClient {
     const val SYNC_REQUEST_PATH = "/podrecorder/sync_request"
     const val SYNC_RESPONSE_PATH = "/podrecorder/sync_response"
     private const val ACK_TIMEOUT_MS = 60_000L
-    private const val SYNC_TIMEOUT_MS = 5_000L
+    private const val SYNC_TIMEOUT_MS = 12_000L
 
     /**
      * Asks the paired phone for the stems of all `"Wear OS"` recordings currently in its Library
@@ -73,14 +73,16 @@ object WearTransferClient {
         val targetNode = nodes.firstOrNull { it.isNearby } ?: nodes.firstOrNull()
             ?: return@withContext TransferResult.NoPhoneConnected
 
-        val ackDeferred = CompletableDeferred<Boolean>()
+        val ackDeferred = CompletableDeferred<Pair<Boolean, String?>>()
         val messageClient = Wearable.getMessageClient(context)
         val listener = MessageClient.OnMessageReceivedListener { event ->
-            val payload = event.data.toString(Charsets.UTF_8)
-            if (payload == item.stem) {
+            val parts = event.data.toString(Charsets.UTF_8).split('|', limit = 2)
+            val stemPayload = parts[0]
+            val reason = parts.getOrNull(1)
+            if (stemPayload == item.stem) {
                 when (event.path) {
-                    ACK_PATH -> ackDeferred.complete(true)
-                    NACK_PATH -> ackDeferred.complete(false)
+                    ACK_PATH -> ackDeferred.complete(true to null)
+                    NACK_PATH -> ackDeferred.complete(false to reason)
                 }
             }
         }
@@ -101,13 +103,13 @@ object WearTransferClient {
                 output.flush()
             }
 
-            val acked = withTimeoutOrNull(ACK_TIMEOUT_MS) { ackDeferred.await() }
-            when (acked) {
+            val result = withTimeoutOrNull(ACK_TIMEOUT_MS) { ackDeferred.await() }
+            when (result?.first) {
                 true -> {
                     WearRecordingsStore.markSent(context, item.stem)
                     TransferResult.Sent
                 }
-                false -> TransferResult.Failed("Phone failed to save")
+                false -> TransferResult.Failed(result.second ?: "Phone failed to save")
                 null -> TransferResult.Failed("No confirmation from phone")
             }
         } catch (t: Throwable) {

@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -29,6 +30,7 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -88,6 +90,7 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun WearPodRecorderApp() {
     val context = LocalContext.current
+    val activity = context as? ComponentActivity
     val scope = rememberCoroutineScope()
     val recState by WearRecordingService.state.collectAsState()
     val lastSavedEvent by WearRecordingService.lastSavedEvent.collectAsState()
@@ -114,6 +117,27 @@ private fun WearPodRecorderApp() {
                 is TransferResult.Failed -> "Failed: ${res.reason}"
             }
             sendingStem = null
+            refreshList()
+            if (WearTransferClient.syncSentStems(context)) {
+                refreshList()
+            }
+        }
+    }
+
+    // Keep watch screen awake during transfer so it doesn't dim/blur mid-send.
+    DisposableEffect(sendingStem) {
+        if (sendingStem != null) {
+            activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+        onDispose {
+            activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        if (WearTransferClient.syncSentStems(context)) {
             refreshList()
         }
     }

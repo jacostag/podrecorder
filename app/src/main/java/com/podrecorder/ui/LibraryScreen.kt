@@ -104,6 +104,7 @@ data class UploadFormInput(
 
 private enum class LibraryFilter(val label: String) {
     ALL("All"),
+    WATCH("Watch"),
     ENHANCED("Enhanced"),
     TRANSCRIBED("Transcribed"),
     DRAFT("Draft"),
@@ -160,6 +161,7 @@ fun LibraryScreen(
                 rec.description.lowercase(Locale.ROOT).contains(normalizedQuery)
             val matchesFilter = when (activeFilter) {
                 LibraryFilter.ALL -> true
+                LibraryFilter.WATCH -> rec.micLabel.equals("Wear OS", ignoreCase = true)
                 LibraryFilter.ENHANCED -> rec.processedPath != null
                 LibraryFilter.TRANSCRIBED -> rec.transcriptPath != null
                 LibraryFilter.DRAFT -> rec.uploadStatus.equals("DRAFT", ignoreCase = true)
@@ -636,35 +638,36 @@ fun LibraryScreen(
                                 }
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    horizontalArrangement = if (hasProcessed) Arrangement.SpaceBetween else Arrangement.End,
                                     modifier = Modifier.fillMaxWidth(),
                                 ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        Text(
-                                            text = "Enhanced",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = if (hasProcessed) GoszColors.CloudWhite else GoszColors.CoolAsh,
-                                        )
-                                        Switch(
-                                            checked = hasProcessed && selectedMode == AudioMode.PROCESSED,
-                                            enabled = hasProcessed,
-                                            onCheckedChange = { enabled ->
-                                                val newMode = if (enabled) AudioMode.PROCESSED else AudioMode.RAW
-                                                preferredModes[item.id] = newMode
-                                                onSwitchAudioMode(item, newMode)
-                                            },
-                                            colors = SwitchDefaults.colors(
-                                                checkedThumbColor = GoszColors.CloudWhite,
-                                                checkedTrackColor = GoszColors.HeritageBlue,
-                                                uncheckedTrackColor = GoszColors.MutedSteel,
-                                                uncheckedThumbColor = GoszColors.CloudWhite.copy(alpha = 0.85f),
-                                                uncheckedBorderColor = GoszColors.CoolAsh.copy(alpha = 0.7f),
-                                            ),
-                                            modifier = Modifier.scale(0.8f),
-                                        )
+                                    if (hasProcessed) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Text(
+                                                text = "Enhanced",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = GoszColors.CloudWhite,
+                                            )
+                                            Switch(
+                                                checked = selectedMode == AudioMode.PROCESSED,
+                                                onCheckedChange = { enabled ->
+                                                    val newMode = if (enabled) AudioMode.PROCESSED else AudioMode.RAW
+                                                    preferredModes[item.id] = newMode
+                                                    onSwitchAudioMode(item, newMode)
+                                                },
+                                                colors = SwitchDefaults.colors(
+                                                    checkedThumbColor = GoszColors.CloudWhite,
+                                                    checkedTrackColor = GoszColors.HeritageBlue,
+                                                    uncheckedTrackColor = GoszColors.MutedSteel,
+                                                    uncheckedThumbColor = GoszColors.CloudWhite.copy(alpha = 0.85f),
+                                                    uncheckedBorderColor = GoszColors.CoolAsh.copy(alpha = 0.7f),
+                                                ),
+                                                modifier = Modifier.scale(0.8f),
+                                            )
+                                        }
                                     }
                                     Box {
                                         var speedMenuOpen by remember { mutableStateOf(false) }

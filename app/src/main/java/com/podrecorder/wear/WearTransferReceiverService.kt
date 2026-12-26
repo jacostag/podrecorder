@@ -49,7 +49,8 @@ class WearTransferReceiverService : WearableListenerService() {
 
         scope.launch {
             val channelClient = Wearable.getChannelClient(this@WearTransferReceiverService)
-            val tempFile = File(cacheDir, "$stem.wav")
+            val tempDir = File(cacheDir, "wear_rx_${System.nanoTime()}").apply { mkdirs() }
+            val tempFile = File(tempDir, "$stem.wav")
             try {
                 channelClient.getInputStream(channel).await().use { input ->
                     tempFile.outputStream().use { output ->
@@ -73,13 +74,14 @@ class WearTransferReceiverService : WearableListenerService() {
                     ),
                 )
                 sendAck(channel.nodeId, ACK_PATH, stem)
-                showReceivedNotification(imported.stem, imported.durationMs)
+                runCatching { showReceivedNotification(imported.stem, imported.durationMs) }
                 Log.i(TAG, "Imported Wear OS recording: ${imported.stem} (${imported.durationMs} ms)")
             } catch (t: Throwable) {
                 Log.e(TAG, "Failed to receive Wear OS recording $stem", t)
-                sendAck(channel.nodeId, NACK_PATH, stem)
+                val reason = (t.message ?: t.javaClass.simpleName).take(80)
+                sendAck(channel.nodeId, NACK_PATH, "$stem|$reason")
             } finally {
-                tempFile.delete()
+                tempDir.deleteRecursively()
                 runCatching { channelClient.close(channel) }
             }
         }
