@@ -522,7 +522,7 @@ fun LibraryScreen(
                                     modifier = Modifier.padding(top = 6.dp, bottom = 4.dp),
                                 ) {
                                     if (hasProcessed) {
-                                        StatusTag("Processed", GoszColors.AcidLime)
+                                        StatusTag("Enhanced", GoszColors.AcidLime)
                                     }
                                     if (item.transcriptPath != null) {
                                         StatusTag("Transcribed", GoszColors.ElectricViolet)

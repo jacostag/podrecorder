@@ -97,11 +97,12 @@ class TranscriptionWorker(
             }
 
             val primaryFile = writtenFiles.first()
+            val fresh = db.recordingDao().getById(recordingId) ?: recording
             db.recordingDao().upsert(
-                recording.copy(
+                fresh.copy(
+                    processedPath = fresh.processedPath ?: chainedProcessedPath,
                     transcriptPath = primaryFile.absolutePath,
-                    titleDraft = postResult.titleDraft ?: recording.titleDraft,
-                    summaryDraft = postResult.summaryDraft ?: recording.summaryDraft,
+                    titleDraft = postResult.titleDraft ?: fresh.titleDraft,
                 ),
             )
 

@@ -7,9 +7,6 @@ import com.google.mlkit.genai.common.GenAiException
 import com.google.mlkit.genai.proofreading.ProofreaderOptions
 import com.google.mlkit.genai.proofreading.Proofreading
 import com.google.mlkit.genai.proofreading.ProofreadingRequest
-import com.google.mlkit.genai.summarization.Summarization
-import com.google.mlkit.genai.summarization.SummarizationRequest
-import com.google.mlkit.genai.summarization.SummarizerOptions
 import kotlinx.coroutines.guava.await
 
 data class PostProcessResult(
@@ -39,6 +36,34 @@ fun stripTranscriptCues(rawText: String): String {
         }
         .joinToString(" ")
         .trim()
+}
+
+/**
+ * Applies [transform] only to spoken text lines of a WEBVTT/SRT string, keeping headers,
+ * blank lines, cue indices, and timestamp ranges verbatim.
+ */
+suspend fun rewriteTranscriptCueTexts(
+    rawText: String,
+    transform: suspend (String) -> String,
+): Pair<String, List<TranscriptSegment>> {
+    val cueLine = Regex("""^\d{2}:\d{2}:\d{2}[,.]\d{3}\s+-->\s+\d{2}:\d{2}:\d{2}[,.]\d{3}.*$""")
+    val spoken = mutableListOf<TranscriptSegment>()
+    val outLines = mutableListOf<String>()
+    for (line in rawText.lines()) {
+        val trimmed = line.trim()
+        val isMeta = trimmed.isEmpty() ||
+            trimmed.startsWith("WEBVTT") ||
+            cueLine.matches(trimmed) ||
+            trimmed.toIntOrNull() != null
+        if (isMeta) {
+            outLines += line
+        } else {
+            val cleaned = transform(trimmed).trim().ifEmpty { trimmed }
+            outLines += cleaned
+            spoken += TranscriptSegment(0L, 0L, cleaned)
+        }
+    }
+    return outLines.joinToString("\n") to spoken
 }
 
 /** Derives a concise suggested title (up to ~8 words / 60 chars) from a summary or transcript. */
@@ -125,7 +150,7 @@ class GuardedAiCorePostProcessor(
         }
 
         private fun hasAiCorePackage(): Boolean = try {
-            Class.forName("com.google.mlkit.genai.summarization.Summarization")
+            Class.forName("com.google.mlkit.genai.proofreading.Proofreading")
             true
         } catch (_: ClassNotFoundException) {
             false
@@ -136,8 +161,8 @@ class GuardedAiCorePostProcessor(
 /**
  * On-device ML Kit GenAI (AICore / Gemini Nano) post-processor.
  * Handles `AVAILABLE`, `DOWNLOADABLE`, `DOWNLOADING`, and `UNAVAILABLE` feature states,
- * runs Proofreading (`InputType.VOICE`) per segment preserving original timestamps,
- * and runs Summarization (`THREE_BULLETS`, auto-truncated) for an episode description draft.
+ * and runs Proofreading (`InputType.VOICE`) per segment preserving original timestamps.
+ * Never runs Summarization; derives `titleDraft` directly from the proofread text.
  */
 class MlKitAiCorePostProcessor(
     context: Context,
@@ -147,23 +172,19 @@ class MlKitAiCorePostProcessor(
 
     override suspend fun isAvailable(): Boolean = runCatching {
         val proofreader = Proofreading.getClient(buildProofreaderOptions())
-        val summarizer = Summarization.getClient(buildSummarizerOptions())
         try {
-            val pStatus = proofreader.checkFeatureStatus().await()
-            val sStatus = summarizer.checkFeatureStatus().await()
-            pStatus == FeatureStatus.AVAILABLE || sStatus == FeatureStatus.AVAILABLE
+            proofreader.checkFeatureStatus().await() == FeatureStatus.AVAILABLE
         } finally {
             proofreader.close()
-            summarizer.close()
         }
     }.getOrDefault(false)
 
     /**
-     * Checks status and triggers AICore on-demand download for Proofreading and Summarization
-     * when either reports `DOWNLOADABLE`. Returns a human-readable status summary.
+     * Checks status and triggers AICore on-demand download for Proofreading
+     * when it reports `DOWNLOADABLE`. Returns a human-readable status summary.
      */
     suspend fun prepareModels(onStatus: (String) -> Unit = {}): String {
-        val proofReady = runCatching {
+        return runCatching {
             val client = Proofreading.getClient(buildProofreaderOptions())
             try {
                 ensureReady(
@@ -180,35 +201,24 @@ class MlKitAiCorePostProcessor(
             onStatus("Proofreading error: $detail")
             "Proofreading: error ($detail)"
         }
-
-        val sumReady = runCatching {
-            val client = Summarization.getClient(buildSummarizerOptions())
-            try {
-                ensureReady(
-                    label = "Summarization",
-                    status = client.checkFeatureStatus().await(),
-                    download = { cb -> client.downloadFeature(cb).await() },
-                    onStatus = onStatus,
-                )
-            } finally {
-                client.close()
-            }
-        }.getOrElse { e ->
-            val detail = formatError(e)
-            onStatus("Summarization error: $detail")
-            "Summarization: error ($detail)"
-        }
-
-        return "$proofReady • $sumReady"
     }
 
-    /** Generates a title + summary draft directly from plain transcript text without proofreading segments. */
-    suspend fun generateDraftsFromText(fullText: String): DraftResult {
-        val trimmed = fullText.trim()
-        if (trimmed.isBlank()) return DraftResult(diagnostic = "Transcript is empty")
+    /**
+     * Proofreads spoken cue text inside an existing VTT/SRT [transcriptFile] in place
+     * (preserving headers, cue numbers, and timestamps) and derives a title draft.
+     * Never writes `summaryDraft` and leaves the file untouched if Proofreading fails.
+     */
+    suspend fun proofreadTranscriptFile(transcriptFile: java.io.File): DraftResult {
+        val rawText = runCatching { transcriptFile.readText(Charsets.UTF_8) }.getOrElse { e ->
+            return DraftResult(diagnostic = "Could not read transcript (${formatError(e)})")
+        }
+        val plainText = stripTranscriptCues(rawText)
+        if (plainText.isBlank()) return DraftResult(diagnostic = "Transcript is empty")
+
         var note: String? = null
-        val summary = runCatching {
-            val client = Summarization.getClient(buildSummarizerOptions())
+        var updatedSegments: List<TranscriptSegment> = listOf(TranscriptSegment(0L, 0L, plainText))
+        runCatching {
+            val client = Proofreading.getClient(buildProofreaderOptions())
             try {
                 val status = client.checkFeatureStatus().await()
                 val ready = awaitReady(
@@ -216,25 +226,36 @@ class MlKitAiCorePostProcessor(
                     download = { cb -> client.downloadFeature(cb).await() },
                 )
                 if (!ready) {
-                    note = "Summarization unavailable (${statusLabel(status)})"
-                    null
+                    note = "Proofreading unavailable (${statusLabel(status)})"
                 } else {
                     runCatching { client.prepareInferenceEngine().await() }
-                    val req = SummarizationRequest.builder(trimmed).build()
-                    val text = client.runInference(req).await().summary.trim().ifEmpty { null }
-                    if (text == null) note = "Summarization returned empty text"
-                    text
+                    var lineError: String? = null
+                    val (updatedContent, segs) = rewriteTranscriptCueTexts(rawText) { line ->
+                        runCatching {
+                            val req = ProofreadingRequest.builder(line).build()
+                            client.runInference(req).await().results.firstOrNull()?.text ?: line
+                        }.getOrElse { e ->
+                            if (lineError == null) lineError = formatError(e)
+                            line
+                        }
+                    }
+                    updatedSegments = segs.ifEmpty { updatedSegments }
+                    runCatching { transcriptFile.writeText(updatedContent, Charsets.UTF_8) }
+                        .onFailure { e -> note = "Could not save proofread transcript (${formatError(e)})" }
+                    if (note == null && lineError != null) {
+                        note = "Proofreading partial error ($lineError)"
+                    }
                 }
             } finally {
                 client.close()
             }
         }.getOrElse { e ->
-            note = "Summarization error (${formatError(e)})"
-            null
+            note = "Proofreading error (${formatError(e)})"
         }
+
         return DraftResult(
-            titleDraft = deriveTitleDraft(summary, listOf(TranscriptSegment(0L, 0L, trimmed))),
-            summaryDraft = summary,
+            titleDraft = deriveTitleDraft(summary = null, segments = updatedSegments),
+            summaryDraft = null,
             diagnostic = note,
         )
     }
@@ -256,11 +277,22 @@ class MlKitAiCorePostProcessor(
                     segments
                 } else {
                     runCatching { client.prepareInferenceEngine().await() }
+                    var firstLineError: String? = null
                     val refined = segments.map { seg ->
-                        runCatching {
-                            val req = ProofreadingRequest.builder(seg.text).build()
-                            client.runInference(req).await().results.firstOrNull()?.text ?: seg.text
-                        }.getOrDefault(seg.text)
+                        if (seg.text.isBlank()) {
+                            seg.text
+                        } else {
+                            runCatching {
+                                val req = ProofreadingRequest.builder(seg.text).build()
+                                client.runInference(req).await().results.firstOrNull()?.text ?: seg.text
+                            }.getOrElse { e ->
+                                if (firstLineError == null) firstLineError = formatError(e)
+                                seg.text
+                            }
+                        }
+                    }
+                    if (firstLineError != null) {
+                        notes += "Proofreading error ($firstLineError)"
                     }
                     GuardedAiCorePostProcessor.mergeCleanedTexts(segments, refined)
                 }
@@ -272,42 +304,10 @@ class MlKitAiCorePostProcessor(
             segments
         }
 
-        val summary = runCatching {
-            val client = Summarization.getClient(buildSummarizerOptions())
-            try {
-                val status = client.checkFeatureStatus().await()
-                val ready = awaitReady(
-                    status = status,
-                    download = { cb -> client.downloadFeature(cb).await() },
-                )
-                if (!ready) {
-                    notes += "Summarization unavailable (${statusLabel(status)})"
-                    null
-                } else {
-                    runCatching { client.prepareInferenceEngine().await() }
-                    val fullText = cleaned.joinToString(" ") { it.text }.trim()
-                    if (fullText.isBlank()) {
-                        notes += "Summarization skipped (empty transcript)"
-                        null
-                    } else {
-                        val req = SummarizationRequest.builder(fullText).build()
-                        val text = client.runInference(req).await().summary.trim().ifEmpty { null }
-                        if (text == null) notes += "Summarization returned empty text"
-                        text
-                    }
-                }
-            } finally {
-                client.close()
-            }
-        }.getOrElse { e ->
-            notes += "Summarization error (${formatError(e)})"
-            null
-        }
-
         return PostProcessResult(
             segments = cleaned,
-            titleDraft = deriveTitleDraft(summary, cleaned),
-            summaryDraft = summary,
+            titleDraft = deriveTitleDraft(summary = null, segments = cleaned),
+            summaryDraft = null,
             diagnostic = notes.takeIf { it.isNotEmpty() }?.joinToString(" • "),
         )
     }
@@ -404,12 +404,4 @@ class MlKitAiCorePostProcessor(
             .setLanguage(lang)
             .build()
     }
-
-    private fun buildSummarizerOptions(): SummarizerOptions =
-        SummarizerOptions.builder(appContext)
-            .setInputType(SummarizerOptions.InputType.ARTICLE)
-            .setOutputType(SummarizerOptions.OutputType.THREE_BULLETS)
-            .setLanguage(SummarizerOptions.Language.ENGLISH)
-            .setLongInputAutoTruncationEnabled(true)
-            .build()
 }

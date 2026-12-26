@@ -196,4 +196,18 @@ class TranscriptionTest {
         val vtt = "WEBVTT\n\n00:00:00.000 --> 00:00:02.000\nHello world.\n\n1\n00:00:02.000 --> 00:00:04.000\nWelcome back."
         assertEquals("Hello world. Welcome back.", stripTranscriptCues(vtt))
     }
+
+    @Test
+    fun rewritesCueTextsPreservingTimestampsAndDerivesTitle() = runTest {
+        val vtt = "WEBVTT\n\n00:00:00.000 --> 00:00:02.000\nhello world how are you\n\n00:00:02.000 --> 00:00:04.000\nwelcome back"
+        val (updated, segments) = rewriteTranscriptCueTexts(vtt) { line ->
+            when (line) {
+                "hello world how are you" -> "Hello, world! How are you?"
+                else -> "Welcome back."
+            }
+        }
+        assertTrue(updated.startsWith("WEBVTT\n\n00:00:00.000 --> 00:00:02.000\nHello, world! How are you?"))
+        assertTrue(updated.contains("00:00:02.000 --> 00:00:04.000\nWelcome back."))
+        assertEquals("Hello, world", deriveTitleDraft(summary = null, segments = segments))
+    }
 }

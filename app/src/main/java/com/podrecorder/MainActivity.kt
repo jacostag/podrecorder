@@ -535,25 +535,22 @@ class MainActivity : ComponentActivity() {
                                             onDone("Transcript file not found")
                                             return@launch
                                         }
-                                        val plainText = withContext(Dispatchers.IO) {
-                                            com.podrecorder.transcription.stripTranscriptCues(File(path).readText(Charsets.UTF_8))
-                                        }
                                         val processor = MlKitAiCorePostProcessor(
                                             context = this@MainActivity,
                                             languageCode = settings.transcriptionLanguage,
                                         )
-                                        val res = processor.generateDraftsFromText(plainText)
-                                        if (res.titleDraft != null || res.summaryDraft != null) {
+                                        val res = processor.proofreadTranscriptFile(File(path))
+                                        if (res.titleDraft != null) {
                                             withContext(Dispatchers.IO) {
+                                                val fresh = db.recordingDao().getById(item.id) ?: item
                                                 db.recordingDao().upsert(
-                                                    item.copy(
-                                                        titleDraft = res.titleDraft ?: item.titleDraft,
-                                                        summaryDraft = res.summaryDraft ?: item.summaryDraft,
+                                                    fresh.copy(
+                                                        titleDraft = res.titleDraft ?: fresh.titleDraft,
                                                     ),
                                                 )
                                             }
                                         }
-                                        onDone(res.diagnostic ?: "Drafts updated")
+                                        onDone(res.diagnostic ?: "Transcript proofread & title updated")
                                     }
                                 },
                                 onDelete = { item ->
@@ -639,8 +636,9 @@ class MainActivity : ComponentActivity() {
                                                 abPlayer.stopIfPlaying(item.id)
                                                 scope.launch(Dispatchers.IO) {
                                                     val outFile = File(outPath)
+                                                    val fresh = db.recordingDao().getById(item.id) ?: item
                                                     db.recordingDao().upsert(
-                                                        item.copy(
+                                                        fresh.copy(
                                                             processedPath = outPath,
                                                             exportFormat = chosenFormat,
                                                             bitrateKbps = chosenBitrate,
@@ -649,9 +647,9 @@ class MainActivity : ComponentActivity() {
                                                     AppStorage.syncExport(this@MainActivity, outFile, AppStorage.SUB_PROCESSED, settings.exportFolderUri)
                                                 }
                                                 libraryStatus = if (statsSummary != null) {
-                                                    "Processed ${File(outPath).name}: $statsSummary"
+                                                    "Enhanced ${File(outPath).name}: $statsSummary"
                                                 } else {
-                                                    "Processed: ${File(outPath).name}"
+                                                    "Enhanced: ${File(outPath).name}"
                                                 }
                                             }
                                         } else if (info?.state == WorkInfo.State.FAILED) {
