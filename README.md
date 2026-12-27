@@ -47,10 +47,12 @@ PodRecorder records clean, uncompressed audio directly on your device, cleans up
 
 ## Download & Install
 
-Grab the latest APKs from **[GitHub Releases](../../releases/latest)**:
+Click to download the latest signed APKs directly:
 
-- **Phone (`arm64-v8a` Android 10+):** `podrecorder.apk`
-- **Watch (Wear OS 3+):** `podrecorder-wear.apk`
+- **[Download Phone APK (`podrecorder.apk`, arm64-v8a Android 10+)](https://github.com/jacostag/podrecorder/releases/latest/download/podrecorder.apk)**
+- **[Download Watch APK (`podrecorder-wear.apk`, Wear OS 3+)](https://github.com/jacostag/podrecorder/releases/latest/download/podrecorder-wear.apk)**
+
+Or browse all versions on **[GitHub Releases](https://github.com/jacostag/podrecorder/releases)**.
 
 > **Tip:** Both APKs are signed with the same key so your watch can send recordings straight to your phone using Wear OS Data Layer.
 
