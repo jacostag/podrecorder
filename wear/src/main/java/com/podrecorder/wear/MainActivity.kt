@@ -142,6 +142,14 @@ private fun WearPodRecorderApp() {
         }
     }
 
+    // Auto-dismiss transient status messages after 5 seconds (keep visible while actively sending/checking).
+    LaunchedEffect(statusText, sendingStem) {
+        if (statusText != null && sendingStem == null) {
+            kotlinx.coroutines.delay(5_000L)
+            statusText = null
+        }
+    }
+
     fun dispatchService(action: String) {
         val intent = Intent(context, WearRecordingService::class.java).apply { this.action = action }
         if (action == WearRecordingService.ACTION_START) {

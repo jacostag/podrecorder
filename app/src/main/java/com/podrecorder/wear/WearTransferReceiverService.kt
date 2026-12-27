@@ -58,12 +58,16 @@ class WearTransferReceiverService : WearableListenerService() {
                 }
                 check(tempFile.exists() && tempFile.length() > 44L) { "Empty transfer" }
 
+                val db = RecordingDatabase.getInstance(appCtx)
+                val isDuplicate = db.recordingDao().getAll().any { rec ->
+                    val base = DUPLICATE_SUFFIX_REGEX.matchEntire(rec.stem)?.groupValues?.get(1) ?: rec.stem
+                    rec.micLabel.equals("Wear OS", ignoreCase = true) && (rec.stem == stem || base == stem)
+                }
                 val imported = AudioImporter.importToCanonicalWav(
                     context = appCtx,
                     uri = Uri.fromFile(tempFile),
                     recordingsDir = AppStorage.rawDir(appCtx),
                 )
-                val db = RecordingDatabase.getInstance(appCtx)
                 db.recordingDao().upsert(
                     RecordingEntity(
                         stem = imported.stem,
@@ -72,7 +76,6 @@ class WearTransferReceiverService : WearableListenerService() {
                         micLabel = "Wear OS",
                     ),
                 )
-                val isDuplicate = imported.stem != stem
                 sendAck(appCtx, channel.nodeId, ACK_PATH, stem)
                 runCatching { showReceivedNotification(appCtx, stem, imported.stem, imported.durationMs, isDuplicate) }
                 Log.i(TAG, "Imported Wear OS recording: ${imported.stem} (dup=$isDuplicate, ${imported.durationMs} ms)")

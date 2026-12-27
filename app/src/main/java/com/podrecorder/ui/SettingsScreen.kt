@@ -265,10 +265,18 @@ fun SettingsScreen(
             expanded = if (isSearching) true else expandProcessing,
             onToggle = { expandProcessing = !expandProcessing },
         ) {
-            ToggleRow("High-pass filter (100 Hz)", settings.enableHighPass) { v ->
+            ToggleRow(
+                label = "High-pass filter (100 Hz)",
+                checked = settings.enableHighPass,
+                infoText = "Cuts low-frequency rumble like air conditioning, wind, and desk bumps without affecting voice clarity.",
+            ) { v ->
                 onUpdateSettings { it.copy(enableHighPass = v) }
             }
-            ToggleRow("Broadcast Voice EQ (-1.5 dB mud / +1.0 dB presence)", settings.enableVoiceEq) { v ->
+            ToggleRow(
+                label = "Broadcast Voice EQ (-1.5 dB mud / +1.0 dB presence)",
+                checked = settings.enableVoiceEq,
+                infoText = "Slightly reduces boxy low-mid mud around 300 Hz and adds subtle vocal clarity around 3.5 kHz.",
+            ) { v ->
                 onUpdateSettings { it.copy(enableVoiceEq = v) }
             }
             ToggleRow(
@@ -278,10 +286,18 @@ fun SettingsScreen(
             ) { v ->
                 onUpdateSettings { it.copy(enableSpeechLeveler = v) }
             }
-            ToggleRow("Compressor", settings.enableCompressor) { v ->
+            ToggleRow(
+                label = "Compressor",
+                checked = settings.enableCompressor,
+                infoText = "Smoothly controls loud peaks and reduces volume swings using a gentle expander and dual-stage compressor.",
+            ) { v ->
                 onUpdateSettings { it.copy(enableCompressor = v) }
             }
-            ToggleRow("Loudness normalization (LUFS)", settings.enableLoudnessNorm) { v ->
+            ToggleRow(
+                label = "Loudness normalization (LUFS)",
+                checked = settings.enableLoudnessNorm,
+                infoText = "Adjusts overall episode volume to match podcast standards (-19 LUFS for mono, -16 LUFS for louder shows).",
+            ) { v ->
                 onUpdateSettings { it.copy(enableLoudnessNorm = v) }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -294,10 +310,18 @@ fun SettingsScreen(
                     )
                 }
             }
-            ToggleRow("True-peak limiter (-2.0 dBTP)", settings.enableLimiter) { v ->
+            ToggleRow(
+                label = "True-peak limiter (-2.0 dBTP)",
+                checked = settings.enableLimiter,
+                infoText = "Prevents digital clipping and distortion by safely capping sudden peaks below -2.0 dBTP.",
+            ) { v ->
                 onUpdateSettings { it.copy(enableLimiter = v) }
             }
-            ToggleRow("Silence trimming (Silero VAD)", settings.enableSilenceTrim) { v ->
+            ToggleRow(
+                label = "Silence trimming (Silero VAD)",
+                checked = settings.enableSilenceTrim,
+                infoText = "Automatically cuts pauses longer than 750 ms while keeping natural breathing room and smooth crossfades.",
+            ) { v ->
                 onUpdateSettings { it.copy(enableSilenceTrim = v) }
             }
             ToggleRow(
@@ -689,6 +713,18 @@ fun SettingsScreen(
                     "Silero VAD (MIT), DeepFilterNet3 (MIT/Apache-2.0), and Sherpa-ONNX (Apache-2.0). " +
                     "This app makes a best effort to stay open source and work offline, " +
                     "while trying to leverage on-device AI capabilities where available.",
+                style = MaterialTheme.typography.bodySmall,
+                color = GoszColors.CoolAsh,
+            )
+            HorizontalDivider(color = GoszColors.MutedSteel)
+            Text(
+                text = "Recommended Recording Lengths",
+                style = MaterialTheme.typography.titleSmall,
+                color = GoszColors.CloudWhite,
+            )
+            Text(
+                text = "• Watch (Wear OS): 15–30 minutes per take (~85–260 MB WAV). Best for quick notes and short segments; longer takes transfer slower over Bluetooth and use more watch battery.\n" +
+                    "• Phone: 1–2 hours per episode (~500 MB–1 GB WAV). Longer episodes work too, limited only by storage, battery, and on-device processing/transcription time.",
                 style = MaterialTheme.typography.bodySmall,
                 color = GoszColors.CoolAsh,
             )

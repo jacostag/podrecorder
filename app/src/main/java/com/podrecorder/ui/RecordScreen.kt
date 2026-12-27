@@ -307,17 +307,6 @@ fun RecordScreen(
         }
         Spacer(Modifier.weight(1f))
         if (!showLiveMeters) {
-            if (headroomLabel.isNotBlank()) {
-                Text(
-                    text = headroomLabel,
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontFamily = JetBrainsMonoFamily,
-                        fontFeatureSettings = "tnum",
-                    ),
-                    color = GoszColors.CoolAsh,
-                    modifier = Modifier.padding(bottom = 8.dp),
-                )
-            }
             if (isCheckingMic) {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -378,6 +367,17 @@ fun RecordScreen(
                 )
             },
         )
+        if (!showLiveMeters && headroomLabel.isNotBlank()) {
+            Text(
+                text = headroomLabel,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontFamily = JetBrainsMonoFamily,
+                    fontFeatureSettings = "tnum",
+                ),
+                color = GoszColors.CoolAsh,
+                modifier = Modifier.padding(top = 6.dp),
+            )
+        }
     }
 
     micCheckResult?.let { res ->

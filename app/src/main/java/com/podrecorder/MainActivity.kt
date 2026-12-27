@@ -423,7 +423,7 @@ class MainActivity : ComponentActivity() {
                                     micCheckLiveDbfs = micCheckLiveDbfs,
                                     micCheckResult = micCheckResult,
                                     headroomLabel = AppStorage.formatHeadroomLabel(
-                                        freeBytes = freeBytes,
+                                        freeBytes = 0L,
                                         isLowResBt = selectedMic?.isLowResWarning == true,
                                     ),
                                     denoiserEnabled = settings.enableDenoiser,
