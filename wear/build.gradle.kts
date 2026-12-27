@@ -20,7 +20,8 @@ android {
         // Same applicationId + signing key as :app so Wear OS Data Layer API pairs directly.
         applicationId = "com.podrecorder"
         minSdk = 30
-        targetSdk = 35
+        // Wear OS 5 (API 34) blocks Settings key `reduce_motion` for targetSdk > 34 in wear-compose 1.4.0.
+        targetSdk = 34
         versionCode = 2
         versionName = "0.2.0"
     }
