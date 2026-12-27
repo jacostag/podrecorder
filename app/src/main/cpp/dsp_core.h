@@ -158,6 +158,78 @@ struct DeEsser {
 };
 
 /**
+ * Slow, speech-gated vocal rider (auto-leveler).
+ * Smoothly evens out quiet and loud sections during active speech without boosting pauses.
+ */
+struct SpeechLeveler {
+    double targetDb;
+    double gateDb;
+    double maxBoostDb;
+    double maxCutDb;
+    double gateAttack;
+    double gateRelease;
+    double rmsAttack;
+    double rmsRelease;
+    double gainAttack;   // faster when turning down loud sections
+    double gainRelease;  // slower when bringing up quiet sections
+    double gateEnvSq = 0.0;
+    double speechEnvSq = 0.0;
+    double currentGainDb = 0.0;
+    bool initialized = false;
+
+    explicit SpeechLeveler(
+        double sampleRate = 48000.0,
+        double targetDb = -20.0,
+        double gateDb = -42.0,
+        double maxBoostDb = 9.0,
+        double maxCutDb = 6.0,
+        double gateAttackMs = 10.0,
+        double gateReleaseMs = 80.0,
+        double rmsAttackMs = 350.0,
+        double rmsReleaseMs = 700.0,
+        double gainDownMs = 200.0,
+        double gainUpMs = 400.0
+    ) : targetDb(targetDb),
+        gateDb(gateDb),
+        maxBoostDb(maxBoostDb),
+        maxCutDb(maxCutDb),
+        gateAttack(std::exp(-1.0 / (sampleRate * gateAttackMs * 0.001))),
+        gateRelease(std::exp(-1.0 / (sampleRate * gateReleaseMs * 0.001))),
+        rmsAttack(std::exp(-1.0 / (sampleRate * rmsAttackMs * 0.001))),
+        rmsRelease(std::exp(-1.0 / (sampleRate * rmsReleaseMs * 0.001))),
+        gainAttack(std::exp(-1.0 / (sampleRate * gainDownMs * 0.001))),
+        gainRelease(std::exp(-1.0 / (sampleRate * gainUpMs * 0.001))) {}
+
+    void process(float* samples, size_t count) {
+        for (size_t i = 0; i < count; ++i) {
+            const double x = static_cast<double>(samples[i]);
+            const double sq = x * x;
+
+            // Fast RMS gate detector separates active speech from pauses/room tone.
+            const double gc = sq > gateEnvSq ? gateAttack : gateRelease;
+            gateEnvSq = gc * gateEnvSq + (1.0 - gc) * sq;
+            const double gateRmsDb = 20.0 * std::log10(std::sqrt(gateEnvSq + 1e-18));
+
+            if (gateRmsDb > gateDb) {
+                if (!initialized) {
+                    speechEnvSq = gateEnvSq;
+                    initialized = true;
+                } else {
+                    const double rc = sq > speechEnvSq ? rmsAttack : rmsRelease;
+                    speechEnvSq = rc * speechEnvSq + (1.0 - rc) * sq;
+                }
+                const double speechRmsDb = 20.0 * std::log10(std::sqrt(speechEnvSq + 1e-18));
+                const double desiredGainDb = std::clamp(targetDb - speechRmsDb, -maxCutDb, maxBoostDb);
+                const double s = desiredGainDb < currentGainDb ? gainAttack : gainRelease;
+                currentGainDb = s * currentGainDb + (1.0 - s) * desiredGainDb;
+            }
+            // During pauses (below gateDb), hold currentGainDb softly — never chase room noise.
+            samples[i] = static_cast<float>(x * std::pow(10.0, currentGainDb / 20.0));
+        }
+    }
+};
+
+/**
  * Broadcast voice dynamics (expander + dual-stage compressor):
  *  Stage 0: Gentle downward expander (-44 dBFS, 2.0:1, max -8 dB, 5 ms / 80 ms hold / 120 ms)
  *           keeps background floor from pumping during pauses without hard-gating speech tails.

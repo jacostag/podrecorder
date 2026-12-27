@@ -141,6 +141,26 @@ int main() {
     assert(rms(floorNoise, 24000) < floorBefore * 0.65f);
     assert(std::fabs(rms(normalVoice, 24000) - nvBefore) < nvBefore * 0.03f);
 
+    // 9. SpeechLeveler narrows a 12 dB quiet/loud speech swing without chasing -56 dBFS silence.
+    std::vector<float> swing(48000 * 6);
+    const float quietAmp = static_cast<float>(std::pow(10.0, -30.0 / 20.0));
+    const float loudAmp = static_cast<float>(std::pow(10.0, -18.0 / 20.0));
+    const float pauseAmp = static_cast<float>(std::pow(10.0, -56.0 / 20.0));
+    for (size_t i = 0; i < swing.size(); ++i) {
+        const float a = (i < 48000 * 2) ? quietAmp : (i < 48000 * 4 ? loudAmp : pauseAmp);
+        swing[i] = a * std::sin(2.0 * podrecorder::dsp::kPi * 440.0 * i / sr);
+    }
+    podrecorder::dsp::SpeechLeveler lvl(sr);
+    lvl.process(swing.data(), swing.size());
+    auto segRms = [&](size_t s, size_t e) {
+        double sum = 0.0;
+        for (size_t i = s; i < e; ++i) sum += static_cast<double>(swing[i]) * swing[i];
+        return 20.0 * std::log10(std::sqrt(sum / static_cast<double>(e - s)) + 1e-18);
+    };
+    const double qDb = segRms(48000 * 1, 48000 * 2);
+    const double lDb = segRms(48000 * 3, 48000 * 4);
+    assert(std::fabs(lDb - qDb) < 5.0); // 12 dB gap narrowed to < 5 dB!
+
     ebur128_destroy(&st);
     ebur128_destroy(&st2);
     std::printf("dsp_core_host_test PASSED (rumble %.3f->%.3f, loud %.3f->%.3f, lufs %.2f->%.2f)\n",

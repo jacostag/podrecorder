@@ -12,6 +12,7 @@ data class ProcessingConfig(
     val enableDenoiser: Boolean = false,
     val enableVoiceEq: Boolean = true,
     val enableDeEsser: Boolean = false,
+    val enableSpeechLeveler: Boolean = false,
     val enableCompressor: Boolean = true,
     val enableLoudnessNorm: Boolean = true,
     val targetLufs: Int = -19,
@@ -75,6 +76,7 @@ object AudioProcessingPipeline {
             val hpfHandle = if (config.enableHighPass) NativeDsp.nativeCreateHpf(48_000.0, 100.0) else 0L
             val eqHandle = if (config.enableVoiceEq) NativeDsp.nativeCreateVoiceEq(48_000.0) else 0L
             val deEsserHandle = if (config.enableDeEsser) NativeDsp.nativeCreateDeEsser(48_000.0) else 0L
+            val levelerHandle = if (config.enableSpeechLeveler) NativeDsp.nativeCreateSpeechLeveler(48_000.0) else 0L
             val compHandle = if (config.enableCompressor) NativeDsp.nativeCreateCompressor(48_000.0) else 0L
             val useLimiter = config.enableLimiter || config.enableLoudnessNorm
             val limiterHandle = if (useLimiter) NativeDsp.nativeCreateLimiter(48_000.0, -2.0) else 0L
@@ -155,7 +157,7 @@ object AudioProcessingPipeline {
                 }
 
                 try {
-                    val runPostDynTrim = config.enableLoudnessNorm && (config.enableCompressor || config.enableDeEsser || config.enableVoiceEq)
+                    val runPostDynTrim = config.enableLoudnessNorm && (config.enableSpeechLeveler || config.enableCompressor || config.enableDeEsser || config.enableVoiceEq)
                     if (runPostDynTrim) {
                         // Pass 2a: pre-level -> de-esser -> expander/compressor -> post-dynamics voice EQ
                         // (staged at -6 dB to avoid intermediate clip) and measure post-dynamics LUFS.
@@ -168,6 +170,7 @@ object AudioProcessingPipeline {
                                     if (read <= 0) break
 
                                     if (gainDb != 0.0) NativeDsp.nativeApplyGain(chunk, read, gainDb)
+                                    if (levelerHandle != 0L) NativeDsp.nativeProcessSpeechLeveler(levelerHandle, chunk, read)
                                     if (deEsserHandle != 0L) NativeDsp.nativeProcessDeEsser(deEsserHandle, chunk, read)
                                     if (compHandle != 0L) NativeDsp.nativeProcessCompressor(compHandle, chunk, read)
                                     if (eqHandle != 0L) NativeDsp.nativeProcessVoiceEq(eqHandle, chunk, read)
@@ -219,6 +222,7 @@ object AudioProcessingPipeline {
                                     if (read <= 0) break
 
                                     if (gainDb != 0.0) NativeDsp.nativeApplyGain(chunk, read, gainDb)
+                                    if (levelerHandle != 0L) NativeDsp.nativeProcessSpeechLeveler(levelerHandle, chunk, read)
                                     if (deEsserHandle != 0L) NativeDsp.nativeProcessDeEsser(deEsserHandle, chunk, read)
                                     if (compHandle != 0L) NativeDsp.nativeProcessCompressor(compHandle, chunk, read)
                                     if (eqHandle != 0L) NativeDsp.nativeProcessVoiceEq(eqHandle, chunk, read)
@@ -266,6 +270,7 @@ object AudioProcessingPipeline {
                 if (hpfHandle != 0L) NativeDsp.nativeDestroyHpf(hpfHandle)
                 if (eqHandle != 0L) NativeDsp.nativeDestroyVoiceEq(eqHandle)
                 if (deEsserHandle != 0L) NativeDsp.nativeDestroyDeEsser(deEsserHandle)
+                if (levelerHandle != 0L) NativeDsp.nativeDestroySpeechLeveler(levelerHandle)
                 if (compHandle != 0L) NativeDsp.nativeDestroyCompressor(compHandle)
                 if (limiterHandle != 0L) NativeDsp.nativeDestroyLimiter(limiterHandle)
                 NativeDsp.nativeDestroyEbur128(eburPass1)
@@ -371,6 +376,7 @@ class ProcessingWorker(
             enableDenoiser = inputData.getBoolean(KEY_ENABLE_DENOISER, false),
             enableVoiceEq = inputData.getBoolean(KEY_ENABLE_VOICE_EQ, true),
             enableDeEsser = inputData.getBoolean(KEY_ENABLE_DE_ESSER, false),
+            enableSpeechLeveler = inputData.getBoolean(KEY_ENABLE_SPEECH_LEVELER, false),
             enableCompressor = inputData.getBoolean(KEY_ENABLE_COMPRESSOR, true),
             enableLoudnessNorm = inputData.getBoolean(KEY_ENABLE_LOUDNESS_NORM, true),
             targetLufs = inputData.getInt(KEY_TARGET_LUFS, -19),
@@ -419,6 +425,7 @@ class ProcessingWorker(
         const val KEY_ENABLE_DENOISER = "enable_denoiser"
         const val KEY_ENABLE_VOICE_EQ = "enable_voice_eq"
         const val KEY_ENABLE_DE_ESSER = "enable_de_esser"
+        const val KEY_ENABLE_SPEECH_LEVELER = "enable_speech_leveler"
         const val KEY_ENABLE_COMPRESSOR = "enable_compressor"
         const val KEY_ENABLE_LOUDNESS_NORM = "enable_loudness_norm"
         const val KEY_TARGET_LUFS = "target_lufs"

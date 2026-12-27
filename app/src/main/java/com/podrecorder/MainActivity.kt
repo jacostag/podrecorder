@@ -590,6 +590,7 @@ class MainActivity : ComponentActivity() {
                                                 ProcessingWorker.KEY_ENABLE_DENOISER to settings.enableDenoiser,
                                                 ProcessingWorker.KEY_ENABLE_VOICE_EQ to settings.enableVoiceEq,
                                                 ProcessingWorker.KEY_ENABLE_DE_ESSER to settings.enableDeEsser,
+                                                ProcessingWorker.KEY_ENABLE_SPEECH_LEVELER to settings.enableSpeechLeveler,
                                                 ProcessingWorker.KEY_ENABLE_COMPRESSOR to settings.enableCompressor,
                                                 ProcessingWorker.KEY_ENABLE_LOUDNESS_NORM to settings.enableLoudnessNorm,
                                                 ProcessingWorker.KEY_TARGET_LUFS to settings.targetLufs,

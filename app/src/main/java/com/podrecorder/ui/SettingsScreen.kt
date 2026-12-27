@@ -271,6 +271,13 @@ fun SettingsScreen(
             ToggleRow("Broadcast Voice EQ (-1.5 dB mud / +1.0 dB presence)", settings.enableVoiceEq) { v ->
                 onUpdateSettings { it.copy(enableVoiceEq = v) }
             }
+            ToggleRow(
+                label = "Auto-leveler (Voice Rider)",
+                checked = settings.enableSpeechLeveler,
+                infoText = "Smoothly evens out quiet and loud sections during speech without boosting pauses.",
+            ) { v ->
+                onUpdateSettings { it.copy(enableSpeechLeveler = v) }
+            }
             ToggleRow("Compressor", settings.enableCompressor) { v ->
                 onUpdateSettings { it.copy(enableCompressor = v) }
             }

@@ -61,6 +61,25 @@ Java_com_podrecorder_processing_NativeDsp_nativeDestroyDeEsser(JNIEnv*, jobject,
 }
 
 extern "C" JNIEXPORT jlong JNICALL
+Java_com_podrecorder_processing_NativeDsp_nativeCreateSpeechLeveler(JNIEnv*, jobject, jdouble sampleRate) {
+    return reinterpret_cast<jlong>(new podrecorder::dsp::SpeechLeveler(sampleRate));
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_podrecorder_processing_NativeDsp_nativeProcessSpeechLeveler(JNIEnv* env, jobject, jlong handle, jfloatArray samplesJ, jint count) {
+    if (!handle || count <= 0) return;
+    auto* lvl = reinterpret_cast<podrecorder::dsp::SpeechLeveler*>(handle);
+    jfloat* data = env->GetFloatArrayElements(samplesJ, nullptr);
+    lvl->process(data, static_cast<size_t>(count));
+    env->ReleaseFloatArrayElements(samplesJ, data, 0);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_podrecorder_processing_NativeDsp_nativeDestroySpeechLeveler(JNIEnv*, jobject, jlong handle) {
+    delete reinterpret_cast<podrecorder::dsp::SpeechLeveler*>(handle);
+}
+
+extern "C" JNIEXPORT jlong JNICALL
 Java_com_podrecorder_processing_NativeDsp_nativeCreateCompressor(JNIEnv*, jobject, jdouble sampleRate) {
     return reinterpret_cast<jlong>(new podrecorder::dsp::SingleBandCompressor(sampleRate));
 }

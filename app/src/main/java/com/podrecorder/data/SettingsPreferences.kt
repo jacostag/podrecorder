@@ -78,6 +78,7 @@ data class AppSettings(
     val enableDenoiser: Boolean = false,
     val enableVoiceEq: Boolean = true,
     val enableDeEsser: Boolean = false,
+    val enableSpeechLeveler: Boolean = false,
     val enableCompressor: Boolean = true,
     val enableLoudnessNorm: Boolean = true,
     val targetLufs: Int = -19,
@@ -117,6 +118,7 @@ class SettingsPreferences(private val dataStore: DataStore<Preferences>) {
             prefs[Keys.ENABLE_DENOISER] = next.enableDenoiser
             prefs[Keys.ENABLE_VOICE_EQ] = next.enableVoiceEq
             prefs[Keys.ENABLE_DE_ESSER] = next.enableDeEsser
+            prefs[Keys.ENABLE_SPEECH_LEVELER] = next.enableSpeechLeveler
             prefs[Keys.ENABLE_COMPRESSOR] = next.enableCompressor
             prefs[Keys.ENABLE_LOUDNESS_NORM] = next.enableLoudnessNorm
             prefs[Keys.TARGET_LUFS] = next.targetLufs
@@ -151,6 +153,7 @@ class SettingsPreferences(private val dataStore: DataStore<Preferences>) {
         enableDenoiser = prefs[Keys.ENABLE_DENOISER] ?: false,
         enableVoiceEq = prefs[Keys.ENABLE_VOICE_EQ] ?: true,
         enableDeEsser = prefs[Keys.ENABLE_DE_ESSER] ?: false,
+        enableSpeechLeveler = prefs[Keys.ENABLE_SPEECH_LEVELER] ?: false,
         enableCompressor = prefs[Keys.ENABLE_COMPRESSOR] ?: true,
         enableLoudnessNorm = prefs[Keys.ENABLE_LOUDNESS_NORM] ?: true,
         targetLufs = prefs[Keys.TARGET_LUFS] ?: -19,
@@ -215,6 +218,7 @@ class SettingsPreferences(private val dataStore: DataStore<Preferences>) {
         val ENABLE_DENOISER = booleanPreferencesKey("enable_denoiser")
         val ENABLE_VOICE_EQ = booleanPreferencesKey("enable_voice_eq")
         val ENABLE_DE_ESSER = booleanPreferencesKey("enable_de_esser")
+        val ENABLE_SPEECH_LEVELER = booleanPreferencesKey("enable_speech_leveler")
         val ENABLE_COMPRESSOR = booleanPreferencesKey("enable_compressor")
         val ENABLE_LOUDNESS_NORM = booleanPreferencesKey("enable_loudness_norm")
         val TARGET_LUFS = intPreferencesKey("target_lufs")
@@ -236,7 +240,7 @@ class SettingsPreferences(private val dataStore: DataStore<Preferences>) {
         val allNames: Set<String> = setOf(
             EXPORT_FORMAT, FLAME_BITRATE_KBPS, PREFERRED_MIC_ID,
             VU_METER_MODE, ALLOW_SCREEN_OFF_RECORDING, KEEP_SCREEN_ON_WHILE_RECORDING,
-            ENABLE_HIGH_PASS, ENABLE_DENOISER, ENABLE_VOICE_EQ, ENABLE_DE_ESSER, ENABLE_COMPRESSOR,
+            ENABLE_HIGH_PASS, ENABLE_DENOISER, ENABLE_VOICE_EQ, ENABLE_DE_ESSER, ENABLE_SPEECH_LEVELER, ENABLE_COMPRESSOR,
             ENABLE_LOUDNESS_NORM, TARGET_LUFS, ENABLE_LIMITER, ENABLE_SILENCE_TRIM,
             TRANSCRIPTION_MODEL_ID, AUTO_TRANSCRIBE_AFTER_PROCESSING,
             TRANSCRIPTION_LANGUAGE, TRANSCRIPT_FORMAT_MODE, ENABLE_AICORE_CLEANUP,

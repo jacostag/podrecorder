@@ -18,6 +18,10 @@ object NativeDsp {
     external fun nativeProcessDeEsser(handle: Long, samples: FloatArray, count: Int)
     external fun nativeDestroyDeEsser(handle: Long)
 
+    external fun nativeCreateSpeechLeveler(sampleRate: Double): Long
+    external fun nativeProcessSpeechLeveler(handle: Long, samples: FloatArray, count: Int)
+    external fun nativeDestroySpeechLeveler(handle: Long)
+
     external fun nativeCreateCompressor(sampleRate: Double): Long
     external fun nativeProcessCompressor(handle: Long, samples: FloatArray, count: Int)
     external fun nativeDestroyCompressor(handle: Long)
