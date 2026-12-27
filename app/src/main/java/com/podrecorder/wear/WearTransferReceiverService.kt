@@ -41,6 +41,9 @@ class WearTransferReceiverService : WearableListenerService() {
 
         val appCtx = applicationContext
         val rawName = channel.path.removePrefix(TRANSFER_PATH_PREFIX).substringBefore('/')
+        val ext = rawName.substringAfterLast('.', "wav").lowercase().let {
+            if (it == "flac") "flac" else "wav"
+        }
         val stem = rawName.substringBeforeLast('.')
             .replace(Regex("[^A-Za-z0-9._-]+"), "_")
             .trim('_')
@@ -49,7 +52,7 @@ class WearTransferReceiverService : WearableListenerService() {
         processScope.launch {
             val channelClient = Wearable.getChannelClient(appCtx)
             val tempDir = File(appCtx.cacheDir, "wear_rx_${System.nanoTime()}").apply { mkdirs() }
-            val tempFile = File(tempDir, "$stem.wav")
+            val tempFile = File(tempDir, "$stem.$ext")
             try {
                 channelClient.getInputStream(channel).await().use { input ->
                     tempFile.outputStream().use { output ->

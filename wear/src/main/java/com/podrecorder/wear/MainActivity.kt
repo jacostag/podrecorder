@@ -98,6 +98,9 @@ private fun WearPodRecorderApp() {
 
     var recordings by remember { mutableStateOf(WearRecordingsStore.listRecordings(context)) }
     var sendingStem by remember { mutableStateOf<String?>(null) }
+    var transferProgress by remember { mutableStateOf<TransferProgress?>(null) }
+    var activeTransferJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    var cancelRequested by remember { mutableStateOf(false) }
     var statusText by remember { mutableStateOf<String?>(null) }
     var pendingDelete by remember { mutableStateOf<WatchRecording?>(null) }
     var pendingResend by remember { mutableStateOf<WatchRecording?>(null) }
@@ -109,16 +112,27 @@ private fun WearPodRecorderApp() {
     fun startTransfer(item: WatchRecording) {
         if (sendingStem != null) return
         sendingStem = item.stem
-        statusText = "Sending…"
-        scope.launch {
-            statusText = when (val res = WearTransferClient.sendToPhone(context, item)) {
+        cancelRequested = false
+        transferProgress = TransferProgress("Compressing FLAC…", 0f)
+        statusText = null
+        activeTransferJob = scope.launch {
+            val res = WearTransferClient.sendToPhone(
+                context = context,
+                item = item,
+                onProgress = { p -> transferProgress = p },
+                isCancelled = { cancelRequested },
+            )
+            statusText = when (res) {
                 TransferResult.Sent -> "Sent"
+                TransferResult.Cancelled -> "Cancelled"
                 TransferResult.NoPhoneConnected -> "Phone not connected"
                 is TransferResult.Failed -> "Failed: ${res.reason}"
             }
             sendingStem = null
+            transferProgress = null
+            activeTransferJob = null
             refreshList()
-            if (WearTransferClient.syncSentStems(context)) {
+            if (res == TransferResult.Sent && WearTransferClient.syncSentStems(context)) {
                 refreshList()
             }
         }
@@ -236,22 +250,32 @@ private fun WearPodRecorderApp() {
                     RecordingsScreen(
                         recordings = recordings,
                         sendingStem = sendingStem,
+                        transferProgress = transferProgress,
                         statusText = statusText,
+                        onCancelSend = {
+                            cancelRequested = true
+                            activeTransferJob?.cancel()
+                        },
                         onSend = { item ->
                             if (sendingStem != null) return@RecordingsScreen
                             if (item.isSent) {
                                 pendingResend = item
                             } else {
                                 sendingStem = item.stem
-                                statusText = "Checking phone…"
-                                scope.launch {
+                                cancelRequested = false
+                                transferProgress = TransferProgress("Checking phone…", 0f)
+                                statusText = null
+                                activeTransferJob = scope.launch {
                                     WearTransferClient.syncSentStems(context)
                                     val updated = WearRecordingsStore.listRecordings(context)
                                     recordings = updated
                                     val fresh = updated.firstOrNull { it.stem == item.stem } ?: item
                                     sendingStem = null
-                                    if (fresh.isSent) {
-                                        statusText = null
+                                    transferProgress = null
+                                    activeTransferJob = null
+                                    if (cancelRequested) {
+                                        statusText = "Cancelled"
+                                    } else if (fresh.isSent) {
                                         pendingResend = fresh
                                     } else {
                                         startTransfer(fresh)
@@ -437,7 +461,9 @@ private fun RecordScreen(
 private fun RecordingsScreen(
     recordings: List<WatchRecording>,
     sendingStem: String?,
+    transferProgress: TransferProgress?,
     statusText: String?,
+    onCancelSend: () -> Unit,
     onSend: (WatchRecording) -> Unit,
     onDeleteRequest: (WatchRecording) -> Unit,
 ) {
@@ -522,43 +548,79 @@ private fun RecordingsScreen(
                             overflow = TextOverflow.Ellipsis,
                         )
                         Spacer(Modifier.height(6.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Button(
-                                onClick = { onSend(item) },
-                                enabled = sendingStem == null,
-                                colors = ButtonDefaults.buttonColors(
-                                    backgroundColor = HeritageBlue,
-                                    contentColor = Color.White,
-                                ),
+                        if (isBusy && transferProgress != null) {
+                            val pct = (transferProgress.fraction * 100f).toInt().coerceIn(0, 100)
+                            Text(
+                                text = "${transferProgress.phaseLabel} $pct%",
+                                color = HeritageBlue,
+                                fontSize = 10.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Box(
                                 modifier = Modifier
-                                    .weight(1f)
-                                    .height(34.dp),
+                                    .fillMaxWidth()
+                                    .height(5.dp)
+                                    .clip(RoundedCornerShape(3.dp))
+                                    .background(Color(0xFF27272A)),
                             ) {
-                                Text(
-                                    text = when {
-                                        isBusy -> "…"
-                                        item.isSent -> "Resend"
-                                        else -> "Send"
-                                    },
-                                    fontSize = 11.sp,
-                                    maxLines = 1,
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth(transferProgress.fraction.coerceIn(0.03f, 1f))
+                                        .height(5.dp)
+                                        .clip(RoundedCornerShape(3.dp))
+                                        .background(HeritageBlue),
                                 )
                             }
+                            Spacer(Modifier.height(6.dp))
                             Button(
-                                onClick = { onDeleteRequest(item) },
-                                enabled = !isBusy,
+                                onClick = onCancelSend,
                                 colors = ButtonDefaults.buttonColors(
-                                    backgroundColor = OnAirCrimson,
+                                    backgroundColor = Color(0xFF3F3F46),
                                     contentColor = Color.White,
                                 ),
                                 modifier = Modifier
-                                    .width(46.dp)
+                                    .fillMaxWidth()
                                     .height(34.dp),
                             ) {
-                                Text(text = "Del", fontSize = 10.sp, maxLines = 1)
+                                Text("Cancel", fontSize = 11.sp, maxLines = 1)
+                            }
+                        } else {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Button(
+                                    onClick = { onSend(item) },
+                                    enabled = sendingStem == null,
+                                    colors = ButtonDefaults.buttonColors(
+                                        backgroundColor = HeritageBlue,
+                                        contentColor = Color.White,
+                                    ),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(34.dp),
+                                ) {
+                                    Text(
+                                        text = if (item.isSent) "Resend" else "Send",
+                                        fontSize = 11.sp,
+                                        maxLines = 1,
+                                    )
+                                }
+                                Button(
+                                    onClick = { onDeleteRequest(item) },
+                                    enabled = sendingStem == null,
+                                    colors = ButtonDefaults.buttonColors(
+                                        backgroundColor = OnAirCrimson,
+                                        contentColor = Color.White,
+                                    ),
+                                    modifier = Modifier
+                                        .width(46.dp)
+                                        .height(34.dp),
+                                ) {
+                                    Text(text = "Del", fontSize = 10.sp, maxLines = 1)
+                                }
                             }
                         }
                     }

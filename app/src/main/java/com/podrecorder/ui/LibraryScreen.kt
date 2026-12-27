@@ -187,10 +187,9 @@ fun LibraryScreen(
         if (recordings.isEmpty()) {
             Column(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 64.dp),
+                    .fillMaxSize(),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
             ) {
                 Canvas(modifier = Modifier.size(44.dp)) {
                     val w = size.width
