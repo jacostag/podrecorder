@@ -16,6 +16,7 @@ PodRecorder records clean, uncompressed audio directly on your device, cleans up
 - **Offline transcription:** Download **Whisper** models (`sherpa-onnx` int8) directly in Settings to generate `.vtt`/`.srt` transcripts with no internet connection.
 - **Optional Gemini Nano cleanup:** On supported devices (like Pixel with AICore), cleans punctuation/typos and drafts a title without summarizing away your words.
 - **Organized Library:** Filter by `All`, `Enhanced`, `Transcribed`, `Draft`, `Published`, or `Watch`, toggle between Raw and Enhanced audio, adjust playback speed (`1x`–`2x`), import external audio, and delete everything tied to a recording in one tap.
+- **Direct publishing:** Export or upload episodes straight to **Castopod** or **KutPod** (including title, description, and transcript, as a draft or published) right from the Library.
 
 ### Watch Companion (Wear OS)
 - **One-tap capture:** Records at the highest uncompressed mono PCM quality your watch supports (`48 kHz / 24-bit` → `48 kHz / 16-bit` → `44.1 kHz / 16-bit`).
