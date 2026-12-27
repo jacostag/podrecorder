@@ -234,7 +234,21 @@ private fun WearPodRecorderApp() {
                             if (item.isSent) {
                                 pendingResend = item
                             } else {
-                                startTransfer(item)
+                                sendingStem = item.stem
+                                statusText = "Checking phone…"
+                                scope.launch {
+                                    WearTransferClient.syncSentStems(context)
+                                    val updated = WearRecordingsStore.listRecordings(context)
+                                    recordings = updated
+                                    val fresh = updated.firstOrNull { it.stem == item.stem } ?: item
+                                    sendingStem = null
+                                    if (fresh.isSent) {
+                                        statusText = null
+                                        pendingResend = fresh
+                                    } else {
+                                        startTransfer(fresh)
+                                    }
+                                }
                             }
                         },
                         onDeleteRequest = { pendingDelete = it },

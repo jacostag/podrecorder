@@ -72,9 +72,10 @@ class WearTransferReceiverService : WearableListenerService() {
                         micLabel = "Wear OS",
                     ),
                 )
+                val isDuplicate = imported.stem != stem
                 sendAck(appCtx, channel.nodeId, ACK_PATH, stem)
-                runCatching { showReceivedNotification(appCtx, imported.stem, imported.durationMs) }
-                Log.i(TAG, "Imported Wear OS recording: ${imported.stem} (${imported.durationMs} ms)")
+                runCatching { showReceivedNotification(appCtx, stem, imported.stem, imported.durationMs, isDuplicate) }
+                Log.i(TAG, "Imported Wear OS recording: ${imported.stem} (dup=$isDuplicate, ${imported.durationMs} ms)")
             } catch (ce: CancellationException) {
                 throw ce
             } catch (t: Throwable) {
@@ -98,7 +99,13 @@ class WearTransferReceiverService : WearableListenerService() {
         }
     }
 
-    private fun showReceivedNotification(context: android.content.Context, stem: String, durationMs: Long) {
+    private fun showReceivedNotification(
+        context: android.content.Context,
+        originalStem: String,
+        savedStem: String,
+        durationMs: Long,
+        isDuplicate: Boolean,
+    ) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(context, android.Manifest.permission.POST_NOTIFICATIONS)
             != PackageManager.PERMISSION_GRANTED
@@ -117,7 +124,7 @@ class WearTransferReceiverService : WearableListenerService() {
         }
         val openIntent = PendingIntent.getActivity(
             context,
-            stem.hashCode(),
+            savedStem.hashCode(),
             Intent(context, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             },
@@ -125,14 +132,20 @@ class WearTransferReceiverService : WearableListenerService() {
         )
         val totalSec = durationMs / 1000L
         val durText = String.format(java.util.Locale.US, "%02d:%02d", totalSec / 60L, totalSec % 60L)
+        val title = if (isDuplicate) "Duplicate watch recording saved" else "Watch recording saved"
+        val body = if (isDuplicate) {
+            "$originalStem already existed — saved copy as $savedStem ($durText)"
+        } else {
+            "$savedStem ($durText) added to Library"
+        }
         val notif = NotificationCompat.Builder(context, NOTIF_CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher_round)
-            .setContentTitle("Watch recording saved")
-            .setContentText("$stem ($durText) added to Library")
+            .setContentTitle(title)
+            .setContentText(body)
             .setContentIntent(openIntent)
             .setAutoCancel(true)
             .build()
-        nm.notify(stem.hashCode(), notif)
+        nm.notify(savedStem.hashCode(), notif)
     }
 
     override fun onMessageReceived(messageEvent: MessageEvent) {
