@@ -1,6 +1,10 @@
 package com.podrecorder.wear
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import com.google.android.gms.wearable.ChannelClient
 import com.google.android.gms.wearable.MessageClient
 import com.google.android.gms.wearable.Wearable
@@ -11,6 +15,9 @@ import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.security.SecureRandom
 
 sealed class TransferResult {
     data object Sent : TransferResult()
@@ -34,8 +41,11 @@ object WearTransferClient {
     const val NACK_PATH = "/podrecorder/nack"
     const val SYNC_REQUEST_PATH = "/podrecorder/sync_request"
     const val SYNC_RESPONSE_PATH = "/podrecorder/sync_response"
+    const val WIFI_REQUEST_PATH = "/podrecorder/wifi_request"
+    const val WIFI_READY_PATH = "/podrecorder/wifi_ready"
     private const val ACK_TIMEOUT_MS = 60_000L
     private const val SYNC_TIMEOUT_MS = 12_000L
+    private const val WIFI_TIMEOUT_MS = 5_000L
 
     /**
      * Asks the paired phone for the stems of all `"Wear OS"` recordings currently in its Library
@@ -89,7 +99,18 @@ object WearTransferClient {
 
         if (isCancelled()) return@withContext TransferResult.Cancelled
 
-        // Lossless FLAC compression before sending (~45–55% smaller => ~2x faster BT transfer).
+        // Try direct Wi-Fi first (sends raw WAV in seconds, skipping FLAC CPU work).
+        val wifiResult = trySendOverWifi(
+            context = context,
+            nodeId = targetNode.id,
+            item = item,
+            onProgress = onProgress,
+            isCancelled = isCancelled,
+        )
+        if (wifiResult != null) return@withContext wifiResult
+        if (isCancelled()) return@withContext TransferResult.Cancelled
+
+        // Fallback to Bluetooth: compress to lossless FLAC (~45–55% smaller => ~2x faster BT transfer).
         val tempFlac = File(context.cacheDir, "${item.stem}.flac")
         onProgress(TransferProgress("Compressing FLAC…", 0f))
         val useFlac = WearFlacEncoder.encodeWavToFlac(
@@ -125,7 +146,7 @@ object WearTransferClient {
         val channelClient = Wearable.getChannelClient(context)
         var channel: ChannelClient.Channel? = null
         try {
-            onProgress(TransferProgress("Sending…", 0f))
+            onProgress(TransferProgress("Sending (BT)…", 0f))
             channel = channelClient.openChannel(
                 targetNode.id,
                 "$TRANSFER_PATH_PREFIX${item.stem}.$ext",
@@ -146,7 +167,7 @@ object WearTransferClient {
                         sentBytes += read
                         onProgress(
                             TransferProgress(
-                                "Sending…",
+                                "Sending (BT)…",
                                 (sentBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f),
                             ),
                         )
@@ -175,6 +196,121 @@ object WearTransferClient {
             messageClient.removeListener(listener)
             channel?.let { runCatching { channelClient.close(it) } }
             tempFlac.delete()
+        }
+    }
+
+    /**
+     * Attempts a direct LAN TCP transfer over Wear OS Wi-Fi (waking Auto Wi-Fi via [ConnectivityManager.requestNetwork]).
+     * Returns `null` if Wi-Fi is unavailable so the caller seamlessly falls back to Bluetooth + FLAC.
+     */
+    private suspend fun trySendOverWifi(
+        context: Context,
+        nodeId: String,
+        item: WatchRecording,
+        onProgress: (TransferProgress) -> Unit,
+        isCancelled: () -> Boolean,
+    ): TransferResult? {
+        val cm = context.getSystemService(ConnectivityManager::class.java) ?: return null
+        val wifiReady = CompletableDeferred<Network?>()
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                wifiReady.complete(network)
+            }
+            override fun onUnavailable() {
+                wifiReady.complete(null)
+            }
+        }
+        val req = NetworkRequest.Builder()
+            .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+            .build()
+
+        var callbackRegistered = false
+        val messageClient = Wearable.getMessageClient(context)
+        val readyDeferred = CompletableDeferred<Pair<String, Int>?>()
+        val ackDeferred = CompletableDeferred<Pair<Boolean, String?>>()
+        val msgListener = MessageClient.OnMessageReceivedListener { event ->
+            val text = event.data.toString(Charsets.UTF_8)
+            val parts = text.split('|', limit = 3)
+            when (event.path) {
+                WIFI_READY_PATH -> {
+                    if (parts.size == 3 && parts[2] == item.stem) {
+                        val ip = parts[0]
+                        val port = parts[1].toIntOrNull() ?: 0
+                        readyDeferred.complete(if (ip != "none" && port > 0) ip to port else null)
+                    }
+                }
+                ACK_PATH -> if (parts[0] == item.stem) ackDeferred.complete(true to null)
+                NACK_PATH -> if (parts[0] == item.stem) ackDeferred.complete(false to parts.getOrNull(1))
+            }
+        }
+
+        messageClient.addListener(msgListener)
+        var socket: Socket? = null
+        try {
+            onProgress(TransferProgress("Checking Wi-Fi…", 0f))
+            cm.requestNetwork(req, callback)
+            callbackRegistered = true
+            val network = withTimeoutOrNull(WIFI_TIMEOUT_MS) { wifiReady.await() } ?: return null
+            if (isCancelled()) return TransferResult.Cancelled
+
+            val tokenBytes = ByteArray(16).also { SecureRandom().nextBytes(it) }
+            val token = tokenBytes.joinToString("") { "%02x".format(it) }
+            messageClient.sendMessage(
+                nodeId,
+                WIFI_REQUEST_PATH,
+                "${item.stem}|wav|$token".toByteArray(Charsets.UTF_8),
+            ).await()
+
+            val target = withTimeoutOrNull(WIFI_TIMEOUT_MS) { readyDeferred.await() } ?: return null
+            if (isCancelled()) return TransferResult.Cancelled
+
+            socket = network.socketFactory.createSocket()
+            socket.soTimeout = 30_000
+            socket.connect(InetSocketAddress(target.first, target.second), WIFI_TIMEOUT_MS.toInt())
+
+            val totalBytes = item.file.length().coerceAtLeast(1L)
+            var sentBytes = 0L
+            val buf = ByteArray(64 * 1024)
+            socket.getOutputStream().use { output ->
+                output.write("$token\n".toByteArray(Charsets.UTF_8))
+                item.file.inputStream().use { input ->
+                    while (true) {
+                        if (isCancelled()) return TransferResult.Cancelled
+                        val read = input.read(buf)
+                        if (read <= 0) break
+                        output.write(buf, 0, read)
+                        sentBytes += read
+                        onProgress(
+                            TransferProgress(
+                                "Sending (Wi-Fi)…",
+                                (sentBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f),
+                            ),
+                        )
+                    }
+                }
+                output.flush()
+            }
+
+            if (isCancelled()) return TransferResult.Cancelled
+            onProgress(TransferProgress("Waiting for phone…", 1f))
+            val result = withTimeoutOrNull(ACK_TIMEOUT_MS) { ackDeferred.await() }
+            return when (result?.first) {
+                true -> {
+                    WearRecordingsStore.markSent(context, item.stem)
+                    TransferResult.Sent
+                }
+                false -> TransferResult.Failed(result.second ?: "Phone failed to save")
+                null -> TransferResult.Failed("No confirmation from phone")
+            }
+        } catch (_: CancellationException) {
+            return TransferResult.Cancelled
+        } catch (_: Throwable) {
+            return if (isCancelled()) TransferResult.Cancelled else null
+        } finally {
+            runCatching { socket?.close() }
+            messageClient.removeListener(msgListener)
+            if (callbackRegistered) runCatching { cm.unregisterNetworkCallback(callback) }
         }
     }
 }

@@ -27,6 +27,10 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import java.io.File
+import java.net.Inet4Address
+import java.net.NetworkInterface
+import java.net.ServerSocket
+import java.security.MessageDigest
 
 /**
  * Receives uncompressed WAV recordings streamed from the PodRecorder Wear OS companion app
@@ -60,28 +64,7 @@ class WearTransferReceiverService : WearableListenerService() {
                     }
                 }
                 check(tempFile.exists() && tempFile.length() > 44L) { "Empty transfer" }
-
-                val db = RecordingDatabase.getInstance(appCtx)
-                val isDuplicate = db.recordingDao().getAll().any { rec ->
-                    val base = DUPLICATE_SUFFIX_REGEX.matchEntire(rec.stem)?.groupValues?.get(1) ?: rec.stem
-                    rec.micLabel.equals("Wear OS", ignoreCase = true) && (rec.stem == stem || base == stem)
-                }
-                val imported = AudioImporter.importToCanonicalWav(
-                    context = appCtx,
-                    uri = Uri.fromFile(tempFile),
-                    recordingsDir = AppStorage.rawDir(appCtx),
-                )
-                db.recordingDao().upsert(
-                    RecordingEntity(
-                        stem = imported.stem,
-                        rawWavPath = imported.wavFile.absolutePath,
-                        durationMs = imported.durationMs,
-                        micLabel = "Wear OS",
-                    ),
-                )
-                sendAck(appCtx, channel.nodeId, ACK_PATH, stem)
-                runCatching { showReceivedNotification(appCtx, stem, imported.stem, imported.durationMs, isDuplicate) }
-                Log.i(TAG, "Imported Wear OS recording: ${imported.stem} (dup=$isDuplicate, ${imported.durationMs} ms)")
+                importAndNotify(appCtx, channel.nodeId, tempFile, stem)
             } catch (ce: CancellationException) {
                 throw ce
             } catch (t: Throwable) {
@@ -93,6 +76,35 @@ class WearTransferReceiverService : WearableListenerService() {
                 runCatching { channelClient.close(channel) }
             }
         }
+    }
+
+    private suspend fun importAndNotify(
+        appCtx: android.content.Context,
+        nodeId: String,
+        tempFile: File,
+        stem: String,
+    ) {
+        val db = RecordingDatabase.getInstance(appCtx)
+        val isDuplicate = db.recordingDao().getAll().any { rec ->
+            val base = DUPLICATE_SUFFIX_REGEX.matchEntire(rec.stem)?.groupValues?.get(1) ?: rec.stem
+            rec.micLabel.equals("Wear OS", ignoreCase = true) && (rec.stem == stem || base == stem)
+        }
+        val imported = AudioImporter.importToCanonicalWav(
+            context = appCtx,
+            uri = Uri.fromFile(tempFile),
+            recordingsDir = AppStorage.rawDir(appCtx),
+        )
+        db.recordingDao().upsert(
+            RecordingEntity(
+                stem = imported.stem,
+                rawWavPath = imported.wavFile.absolutePath,
+                durationMs = imported.durationMs,
+                micLabel = "Wear OS",
+            ),
+        )
+        sendAck(appCtx, nodeId, ACK_PATH, stem)
+        runCatching { showReceivedNotification(appCtx, stem, imported.stem, imported.durationMs, isDuplicate) }
+        Log.i(TAG, "Imported Wear OS recording: ${imported.stem} (dup=$isDuplicate, ${imported.durationMs} ms)")
     }
 
     private suspend fun sendAck(context: android.content.Context, nodeId: String, path: String, payload: String) {
@@ -156,27 +168,103 @@ class WearTransferReceiverService : WearableListenerService() {
 
     override fun onMessageReceived(messageEvent: MessageEvent) {
         super.onMessageReceived(messageEvent)
-        if (messageEvent.path != SYNC_REQUEST_PATH) return
         val appCtx = applicationContext
-        processScope.launch {
-            val db = RecordingDatabase.getInstance(appCtx)
-            val stems = db.recordingDao().getAll()
-                .filter { it.micLabel.equals("Wear OS", ignoreCase = true) }
-                .flatMap { rec ->
-                    val base = DUPLICATE_SUFFIX_REGEX.matchEntire(rec.stem)?.groupValues?.get(1) ?: rec.stem
-                    if (base != rec.stem) listOf(rec.stem, base) else listOf(rec.stem)
+        when (messageEvent.path) {
+            SYNC_REQUEST_PATH -> processScope.launch {
+                val db = RecordingDatabase.getInstance(appCtx)
+                val stems = db.recordingDao().getAll()
+                    .filter { it.micLabel.equals("Wear OS", ignoreCase = true) }
+                    .flatMap { rec ->
+                        val base = DUPLICATE_SUFFIX_REGEX.matchEntire(rec.stem)?.groupValues?.get(1) ?: rec.stem
+                        if (base != rec.stem) listOf(rec.stem, base) else listOf(rec.stem)
+                    }
+                    .distinct()
+                val payload = stems.joinToString("\n").toByteArray(Charsets.UTF_8)
+                runCatching {
+                    Wearable.getMessageClient(appCtx)
+                        .sendMessage(messageEvent.sourceNodeId, SYNC_RESPONSE_PATH, payload)
+                        .await()
+                }.onFailure {
+                    Log.w(TAG, "Failed to send $SYNC_RESPONSE_PATH", it)
                 }
-                .distinct()
-            val payload = stems.joinToString("\n").toByteArray(Charsets.UTF_8)
-            runCatching {
-                Wearable.getMessageClient(appCtx)
-                    .sendMessage(messageEvent.sourceNodeId, SYNC_RESPONSE_PATH, payload)
-                    .await()
-            }.onFailure {
-                Log.w(TAG, "Failed to send $SYNC_RESPONSE_PATH", it)
+            }
+            WIFI_REQUEST_PATH -> handleWifiRequest(appCtx, messageEvent)
+        }
+    }
+
+    private fun handleWifiRequest(appCtx: android.content.Context, messageEvent: MessageEvent) {
+        val parts = messageEvent.data.toString(Charsets.UTF_8).split('|', limit = 3)
+        if (parts.size < 3) return
+        val stem = parts[0].replace(Regex("[^A-Za-z0-9._-]+"), "_").trim('_')
+            .ifBlank { "wear_${System.currentTimeMillis()}" }
+        val ext = if (parts[1].equals("flac", ignoreCase = true)) "flac" else "wav"
+        val expectedToken = parts[2]
+        if (expectedToken.length < 16) return
+
+        processScope.launch {
+            val lanIp = findLanIpv4()
+            if (lanIp == null) {
+                sendAck(appCtx, messageEvent.sourceNodeId, WIFI_READY_PATH, "none|0|$stem")
+                return@launch
+            }
+            val tempDir = File(appCtx.cacheDir, "wear_wifi_${System.nanoTime()}").apply { mkdirs() }
+            val tempFile = File(tempDir, "$stem.$ext")
+            var serverSocket: ServerSocket? = null
+            try {
+                serverSocket = ServerSocket(0).apply { soTimeout = 30_000 }
+                val port = serverSocket.localPort
+                sendAck(appCtx, messageEvent.sourceNodeId, WIFI_READY_PATH, "$lanIp|$port|$stem")
+
+                serverSocket.accept().use { client ->
+                    client.soTimeout = 30_000
+                    client.getInputStream().use { input ->
+                        // First line must match the one-time bearer token sent over Wear Data Layer.
+                        val tokenBuf = java.io.ByteArrayOutputStream(128)
+                        var b: Int
+                        while (tokenBuf.size() < 128) {
+                            b = input.read()
+                            if (b == -1 || b == '\n'.code) break
+                            if (b != '\r'.code) tokenBuf.write(b)
+                        }
+                        val receivedToken = tokenBuf.toByteArray()
+                        val matches = MessageDigest.isEqual(
+                            receivedToken,
+                            expectedToken.toByteArray(Charsets.UTF_8),
+                        )
+                        if (!matches) error("Invalid Wi-Fi transfer token")
+
+                        tempFile.outputStream().use { output ->
+                            input.copyTo(output, bufferSize = 64 * 1024)
+                        }
+                    }
+                }
+                check(tempFile.exists() && tempFile.length() > 44L) { "Empty Wi-Fi transfer" }
+                importAndNotify(appCtx, messageEvent.sourceNodeId, tempFile, stem)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Log.w(TAG, "Wi-Fi transfer failed for $stem: ${t.message}")
+                val reason = (t.message ?: t.javaClass.simpleName).take(80)
+                sendAck(appCtx, messageEvent.sourceNodeId, NACK_PATH, "$stem|$reason")
+            } finally {
+                runCatching { serverSocket?.close() }
+                tempDir.deleteRecursively()
             }
         }
     }
+
+    private fun findLanIpv4(): String? = runCatching {
+        val interfaces = NetworkInterface.getNetworkInterfaces() ?: return null
+        for (intf in interfaces) {
+            if (!intf.isUp || intf.isLoopback) continue
+            for (addr in intf.inetAddresses) {
+                if (addr is Inet4Address && !addr.isLoopbackAddress && addr.isSiteLocalAddress) {
+                    return@runCatching addr.hostAddress
+                }
+            }
+        }
+        null
+    }.getOrNull()
 
     companion object {
         private const val TAG = "WearTransferReceiver"
@@ -187,6 +275,8 @@ class WearTransferReceiverService : WearableListenerService() {
         const val NACK_PATH = "/podrecorder/nack"
         const val SYNC_REQUEST_PATH = "/podrecorder/sync_request"
         const val SYNC_RESPONSE_PATH = "/podrecorder/sync_response"
+        const val WIFI_REQUEST_PATH = "/podrecorder/wifi_request"
+        const val WIFI_READY_PATH = "/podrecorder/wifi_ready"
         private const val NOTIF_CHANNEL_ID = "wear_transfer"
         private val DUPLICATE_SUFFIX_REGEX = Regex("^(wear_\\d{8}_\\d{6})_\\d+$")
     }
