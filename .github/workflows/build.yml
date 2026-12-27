@@ -1,0 +1,111 @@
+name: Build & Release APKs
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Android SDK & NDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: "platform-tools platforms;android-36 build-tools;36.0.0 ndk;29.0.14206865 cmake;3.31.6"
+
+      - name: Cache Gradle & native build
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties', 'gradle/libs.versions.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-
+
+      - name: Cache sherpa-onnx AAR
+        id: cache-sherpa
+        uses: actions/cache@v4
+        with:
+          path: app/libs/sherpa-onnx-static-link-onnxruntime-2.0.4.aar
+          key: sherpa-onnx-static-link-ort-2.0.4
+
+      - name: Download sherpa-onnx AAR
+        if: steps.cache-sherpa.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p app/libs
+          curl -fL --retry 3 \
+            -o app/libs/sherpa-onnx-static-link-onnxruntime-2.0.4.aar \
+            "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-static-link-onnxruntime-2.0.4.aar"
+          ls -lh app/libs/sherpa-onnx-static-link-onnxruntime-2.0.4.aar
+
+      - name: Configure release signing from secrets
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -z "$RELEASE_KEYSTORE_BASE64" ]; then
+            echo "::warning::RELEASE_KEYSTORE_BASE64 secret not set — building unsigned release APKs."
+            exit 0
+          fi
+          echo "$RELEASE_KEYSTORE_BASE64" | base64 --decode > "${{ runner.temp }}/release.jks"
+          cat <<EOF > keystore.properties
+          storeFile=${{ runner.temp }}/release.jks
+          storePassword=$KEYSTORE_PASSWORD
+          keyAlias=$KEY_ALIAS
+          keyPassword=$KEY_PASSWORD
+          EOF
+
+      - name: Run unit tests & build release APKs (phone arm64-v8a + wear)
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:testDebugUnitTest :wear:testDebugUnitTest :app:assembleRelease :wear:assembleRelease --console=plain
+
+      - name: Clean up signing files
+        if: always()
+        run: rm -f "${{ runner.temp }}/release.jks" keystore.properties
+
+      - name: Verify APK outputs
+        run: |
+          test -f app/build/outputs/apk/release/podrecorder.apk
+          test -f wear/build/outputs/apk/release/podrecorder-wear.apk
+          ls -lh app/build/outputs/apk/release/podrecorder.apk wear/build/outputs/apk/release/podrecorder-wear.apk
+
+      - name: Upload phone APK (arm64-v8a)
+        uses: actions/upload-artifact@v4
+        with:
+          name: podrecorder-phone-arm64
+          path: app/build/outputs/apk/release/podrecorder.apk
+
+      - name: Upload watch APK (Wear OS)
+        uses: actions/upload-artifact@v4
+        with:
+          name: podrecorder-wear
+          path: wear/build/outputs/apk/release/podrecorder-wear.apk
+
+      - name: Publish GitHub Release on version tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            app/build/outputs/apk/release/podrecorder.apk
+            wear/build/outputs/apk/release/podrecorder-wear.apk
