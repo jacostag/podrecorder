@@ -85,24 +85,37 @@ class WearTransferReceiverService : WearableListenerService() {
         stem: String,
     ) {
         val db = RecordingDatabase.getInstance(appCtx)
-        val isDuplicate = db.recordingDao().getAll().any { rec ->
-            val base = DUPLICATE_SUFFIX_REGEX.matchEntire(rec.stem)?.groupValues?.get(1) ?: rec.stem
-            rec.micLabel.equals("Wear OS", ignoreCase = true) && (rec.stem == stem || base == stem)
-        }
+        val existing = db.recordingDao().getAll()
         val imported = AudioImporter.importToCanonicalWav(
             context = appCtx,
             uri = Uri.fromFile(tempFile),
             recordingsDir = AppStorage.rawDir(appCtx),
         )
+        val incomingHash = AudioImporter.sha256Hex(imported.wavFile)
+        val isDuplicate = existing.any { rec ->
+            val recHash = rec.audioSha256 ?: run {
+                // Lazily backfill missing hashes for legacy rows so future checks are instant.
+                val computed = AudioImporter.sha256Hex(File(rec.rawWavPath))
+                if (computed != null) {
+                    db.recordingDao().upsert(rec.copy(audioSha256 = computed))
+                }
+                computed
+            }
+            val hashMatch = incomingHash != null && recHash == incomingHash
+            val base = DUPLICATE_SUFFIX_REGEX.matchEntire(rec.stem)?.groupValues?.get(1) ?: rec.stem
+            val stemMatch = rec.micLabel.equals("Wear OS", ignoreCase = true) && (rec.stem == stem || base == stem)
+            hashMatch || stemMatch
+        }
         db.recordingDao().upsert(
             RecordingEntity(
                 stem = imported.stem,
                 rawWavPath = imported.wavFile.absolutePath,
                 durationMs = imported.durationMs,
                 micLabel = "Wear OS",
+                audioSha256 = incomingHash,
             ),
         )
-        sendAck(appCtx, nodeId, ACK_PATH, stem)
+        sendAck(appCtx, nodeId, ACK_PATH, if (isDuplicate) "$stem|duplicate" else stem)
         runCatching { showReceivedNotification(appCtx, stem, imported.stem, imported.durationMs, isDuplicate) }
         Log.i(TAG, "Imported Wear OS recording: ${imported.stem} (dup=$isDuplicate, ${imported.durationMs} ms)")
     }

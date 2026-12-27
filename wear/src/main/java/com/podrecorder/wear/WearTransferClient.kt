@@ -21,6 +21,7 @@ import java.security.SecureRandom
 
 sealed class TransferResult {
     data object Sent : TransferResult()
+    data object SentDuplicate : TransferResult()
     data object Cancelled : TransferResult()
     data object NoPhoneConnected : TransferResult()
     data class Failed(val reason: String) : TransferResult()
@@ -133,11 +134,11 @@ object WearTransferClient {
         val listener = MessageClient.OnMessageReceivedListener { event ->
             val parts = event.data.toString(Charsets.UTF_8).split('|', limit = 2)
             val stemPayload = parts[0]
-            val reason = parts.getOrNull(1)
+            val extra = parts.getOrNull(1)
             if (stemPayload == item.stem) {
                 when (event.path) {
-                    ACK_PATH -> ackDeferred.complete(true to null)
-                    NACK_PATH -> ackDeferred.complete(false to reason)
+                    ACK_PATH -> ackDeferred.complete(true to extra)
+                    NACK_PATH -> ackDeferred.complete(false to extra)
                 }
             }
         }
@@ -182,7 +183,7 @@ object WearTransferClient {
             when (result?.first) {
                 true -> {
                     WearRecordingsStore.markSent(context, item.stem)
-                    TransferResult.Sent
+                    if (result.second == "duplicate") TransferResult.SentDuplicate else TransferResult.Sent
                 }
                 false -> TransferResult.Failed(result.second ?: "Phone failed to save")
                 null -> TransferResult.Failed("No confirmation from phone")
@@ -240,7 +241,7 @@ object WearTransferClient {
                         readyDeferred.complete(if (ip != "none" && port > 0) ip to port else null)
                     }
                 }
-                ACK_PATH -> if (parts[0] == item.stem) ackDeferred.complete(true to null)
+                ACK_PATH -> if (parts[0] == item.stem) ackDeferred.complete(true to parts.getOrNull(1))
                 NACK_PATH -> if (parts[0] == item.stem) ackDeferred.complete(false to parts.getOrNull(1))
             }
         }
@@ -298,7 +299,7 @@ object WearTransferClient {
             return when (result?.first) {
                 true -> {
                     WearRecordingsStore.markSent(context, item.stem)
-                    TransferResult.Sent
+                    if (result.second == "duplicate") TransferResult.SentDuplicate else TransferResult.Sent
                 }
                 false -> TransferResult.Failed(result.second ?: "Phone failed to save")
                 null -> TransferResult.Failed("No confirmation from phone")

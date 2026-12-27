@@ -16,6 +16,8 @@ import android.os.IBinder
 import android.os.PowerManager
 import android.util.Log
 import androidx.core.app.NotificationCompat
+import androidx.wear.ongoing.OngoingActivity
+import androidx.wear.ongoing.Status
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -89,6 +91,10 @@ class WearRecordingService : Service() {
             phase = if (pause) RecorderPhase.PAUSED else RecorderPhase.RECORDING,
         )
         updateNotification(if (pause) "Paused" else "Recording...")
+        runCatching {
+            androidx.wear.tiles.TileService.getUpdater(this)
+                .requestUpdate(PodRecorderTileService::class.java)
+        }
     }
 
     private fun stopRecording() {
@@ -107,6 +113,10 @@ class WearRecordingService : Service() {
             activeStem = null,
         )
         _lastSavedEvent.value = System.currentTimeMillis()
+        runCatching {
+            androidx.wear.tiles.TileService.getUpdater(this)
+                .requestUpdate(PodRecorderTileService::class.java)
+        }
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
@@ -134,6 +144,10 @@ class WearRecordingService : Service() {
             formatLabel = formatLabel,
             activeStem = stem,
         )
+        runCatching {
+            androidx.wear.tiles.TileService.getUpdater(this)
+                .requestUpdate(PodRecorderTileService::class.java)
+        }
 
         var writer: WearWavWriter? = null
         try {
@@ -221,16 +235,49 @@ class WearRecordingService : Service() {
         val openIntent = PendingIntent.getActivity(
             this,
             0,
-            Intent(this, MainActivity::class.java),
+            Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        return NotificationCompat.Builder(this, CHANNEL_ID)
+        val pauseOrResumeAction = if (isPaused.get()) ACTION_RESUME else ACTION_PAUSE
+        val pauseOrResumeLabel = if (isPaused.get()) "Resume" else "Pause"
+        val pauseOrResumePi = PendingIntent.getService(
+            this,
+            1,
+            Intent(this, WearRecordingService::class.java).apply { action = pauseOrResumeAction },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val stopPi = PendingIntent.getService(
+            this,
+            2,
+            Intent(this, WearRecordingService::class.java).apply { action = ACTION_STOP },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setContentTitle("PodRecorder")
             .setContentText(text)
             .setOngoing(true)
+            .setCategory(NotificationCompat.CATEGORY_STOPWATCH)
             .setContentIntent(openIntent)
-            .build()
+            .addAction(0, pauseOrResumeLabel, pauseOrResumePi)
+            .addAction(0, "Stop", stopPi)
+
+        // Attach Wear OS Ongoing Activity so a watch-face indicator returns straight to the app.
+        runCatching {
+            val status = Status.Builder()
+                .addTemplate(text)
+                .build()
+            OngoingActivity.Builder(applicationContext, NOTIF_ID, builder)
+                .setAnimatedIcon(android.R.drawable.ic_btn_speak_now)
+                .setStaticIcon(android.R.drawable.ic_btn_speak_now)
+                .setTouchIntent(openIntent)
+                .setStatus(status)
+                .build()
+                .apply(applicationContext)
+        }
+        return builder.build()
     }
 
     override fun onDestroy() {

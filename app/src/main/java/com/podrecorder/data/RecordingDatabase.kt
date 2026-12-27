@@ -36,6 +36,7 @@ data class RecordingEntity(
     val summaryDraft: String? = null,
     val uploadStatus: String = "NONE",
     val createdAtMs: Long = System.currentTimeMillis(),
+    val audioSha256: String? = null,
 )
 
 @Dao
@@ -56,13 +57,14 @@ interface RecordingDao {
     suspend fun delete(recording: RecordingEntity)
 }
 
-@Database(entities = [RecordingEntity::class], version = 5, exportSchema = false)
+@Database(entities = [RecordingEntity::class], version = 6, exportSchema = false)
 abstract class RecordingDatabase : RoomDatabase() {
     abstract fun recordingDao(): RecordingDao
 
     companion object {
         const val SQL_ADD_SUMMARY_DRAFT = "ALTER TABLE recordings ADD COLUMN summaryDraft TEXT"
         const val SQL_ADD_EXPORTED_AT_MS = "ALTER TABLE recordings ADD COLUMN exportedAtMs INTEGER"
+        const val SQL_ADD_AUDIO_SHA256 = "ALTER TABLE recordings ADD COLUMN audioSha256 TEXT"
 
         val MIGRATION_1_2 = object : Migration(1, 2) {
             override fun migrate(db: SupportSQLiteDatabase) {
@@ -173,6 +175,12 @@ abstract class RecordingDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(SQL_ADD_AUDIO_SHA256)
+            }
+        }
+
         @Volatile
         private var instance: RecordingDatabase? = null
 
@@ -182,7 +190,7 @@ abstract class RecordingDatabase : RoomDatabase() {
                     context.applicationContext,
                     RecordingDatabase::class.java,
                     "podrecorder.db",
-                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5).build().also { instance = it }
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6).build().also { instance = it }
             }
     }
 }

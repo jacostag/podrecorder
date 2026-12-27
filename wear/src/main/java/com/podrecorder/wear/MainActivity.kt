@@ -124,6 +124,7 @@ private fun WearPodRecorderApp() {
             )
             statusText = when (res) {
                 TransferResult.Sent -> "Sent"
+                TransferResult.SentDuplicate -> "Duplicate saved"
                 TransferResult.Cancelled -> "Cancelled"
                 TransferResult.NoPhoneConnected -> "Phone not connected"
                 is TransferResult.Failed -> "Failed: ${res.reason}"
@@ -132,7 +133,9 @@ private fun WearPodRecorderApp() {
             transferProgress = null
             activeTransferJob = null
             refreshList()
-            if (res == TransferResult.Sent && WearTransferClient.syncSentStems(context)) {
+            if ((res == TransferResult.Sent || res == TransferResult.SentDuplicate) &&
+                WearTransferClient.syncSentStems(context)
+            ) {
                 refreshList()
             }
         }
@@ -518,28 +521,14 @@ private fun RecordingsScreen(
                     shape = RoundedCornerShape(14.dp),
                 ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = formatTimestamp(item.createdAtMs),
-                                color = Color.White,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            if (item.isSent) {
-                                Text(
-                                    text = "SENT",
-                                    color = SentGreen,
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold,
-                                )
-                            }
-                        }
+                        Text(
+                            text = formatTimestamp(item.createdAtMs),
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                         Text(
                             text = "${formatDuration(item.durationMs)} · ${formatSizeMb(item.sizeBytes)} · ${item.formatLabel}",
                             color = MutedText,
@@ -547,6 +536,22 @@ private fun RecordingsScreen(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
+                        if (item.isSent) {
+                            Spacer(Modifier.height(4.dp))
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(SentGreen.copy(alpha = 0.18f))
+                                    .padding(horizontal = 7.dp, vertical = 2.dp),
+                            ) {
+                                Text(
+                                    text = "Sent",
+                                    color = SentGreen,
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                        }
                         Spacer(Modifier.height(6.dp))
                         if (isBusy && transferProgress != null) {
                             val pct = (transferProgress.fraction * 100f).toInt().coerceIn(0, 100)
@@ -616,10 +621,10 @@ private fun RecordingsScreen(
                                         contentColor = Color.White,
                                     ),
                                     modifier = Modifier
-                                        .width(46.dp)
+                                        .width(42.dp)
                                         .height(34.dp),
                                 ) {
-                                    Text(text = "Del", fontSize = 10.sp, maxLines = 1)
+                                    TrashIcon(modifier = Modifier.size(16.dp), color = Color.White)
                                 }
                             }
                         }
@@ -703,6 +708,34 @@ private fun ConfirmActionOverlay(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun TrashIcon(modifier: Modifier = Modifier, color: Color = Color.White) {
+    Canvas(modifier = modifier) {
+        val stroke = androidx.compose.ui.graphics.drawscope.Stroke(
+            width = 1.6.dp.toPx(),
+            cap = androidx.compose.ui.graphics.StrokeCap.Round,
+            join = androidx.compose.ui.graphics.StrokeJoin.Round,
+        )
+        val w = size.width
+        val h = size.height
+        // Handle
+        drawLine(color, Offset(w * 0.36f, h * 0.14f), Offset(w * 0.64f, h * 0.14f), strokeWidth = 1.6.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round)
+        // Lid
+        drawLine(color, Offset(w * 0.16f, h * 0.27f), Offset(w * 0.84f, h * 0.27f), strokeWidth = 1.6.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round)
+        // Body
+        val body = Path().apply {
+            moveTo(w * 0.24f, h * 0.27f)
+            lineTo(w * 0.29f, h * 0.86f)
+            lineTo(w * 0.71f, h * 0.86f)
+            lineTo(w * 0.76f, h * 0.27f)
+        }
+        drawPath(body, color = color, style = stroke)
+        // Inner vertical lines
+        drawLine(color, Offset(w * 0.43f, h * 0.43f), Offset(w * 0.44f, h * 0.73f), strokeWidth = 1.3.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round)
+        drawLine(color, Offset(w * 0.57f, h * 0.43f), Offset(w * 0.56f, h * 0.73f), strokeWidth = 1.3.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round)
     }
 }
 

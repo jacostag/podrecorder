@@ -25,6 +25,21 @@ object AudioImporter {
     private const val TARGET_SAMPLE_RATE = 48_000
     private const val TIMEOUT_US = 10_000L
 
+    /** Computes a lowercase hex SHA-256 digest of [file], or null if unreadable. */
+    fun sha256Hex(file: File): String? = runCatching {
+        if (!file.isFile) return null
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buf = ByteArray(64 * 1024)
+            while (true) {
+                val read = input.read(buf)
+                if (read <= 0) break
+                digest.update(buf, 0, read)
+            }
+        }
+        digest.digest().joinToString("") { "%02x".format(it) }
+    }.getOrNull()
+
     fun importToCanonicalWav(
         context: Context,
         uri: Uri,

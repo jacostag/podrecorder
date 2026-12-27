@@ -334,6 +334,7 @@ class MainActivity : ComponentActivity() {
                                         micLabel = "Imported",
                                         exportFormat = settings.exportFormat,
                                         bitrateKbps = if (settings.exportFormat == "FLAME_MP3") settings.flameBitrateKbps else null,
+                                        audioSha256 = com.podrecorder.capture.AudioImporter.sha256Hex(imported.wavFile),
                                     )
                                     db.recordingDao().upsert(entity)
                                     imported
