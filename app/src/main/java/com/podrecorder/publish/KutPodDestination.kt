@@ -25,6 +25,13 @@ class KutPodDestination(
     override val displayName: String = "KutPod"
     override val supportedFields: Set<PodcastField> = SUPPORTED_FIELDS
 
+    override suspend fun testConnection(): ConnectionTestResult = withContext(Dispatchers.IO) {
+        val root = normalizeBaseUrl(baseUrl)
+        if (root.isBlank()) return@withContext ConnectionTestResult.Failure("KutPod URL is not configured")
+        if (bearerToken.isBlank()) return@withContext ConnectionTestResult.Failure("KutPod bearer token is not configured")
+        executeGetCheck(client, "$root/api/episodes", "Bearer $bearerToken", "KutPod")
+    }
+
     override suspend fun upload(request: EpisodeUploadRequest): UploadResult = upload(request, null)
 
     override suspend fun upload(
@@ -64,13 +71,22 @@ class KutPodDestination(
             .build()
 
         try {
-            client.newCall(httpReq).execute().use { resp ->
+            val id = client.newCall(httpReq).execute().use { resp ->
                 if (!resp.isSuccessful) {
                     return@withContext UploadResult.Failure("KutPod HTTP ${resp.code}", resp.code)
                 }
-                val id = extractEpisodeId(resp.body?.string().orEmpty())
-                UploadResult.Success(id, published = request.publishImmediately)
+                extractEpisodeId(resp.body?.string().orEmpty())
             }
+            if (!id.isNullOrBlank()) {
+                val verify = executeGetCheck(client, "$root/api/episodes/$id", "Bearer $bearerToken", "KutPod")
+                if (verify is ConnectionTestResult.Failure) {
+                    return@withContext UploadResult.Failure(
+                        "Upload sent, but verification failed (${verify.message})",
+                        verify.httpCode,
+                    )
+                }
+            }
+            UploadResult.Success(id, published = request.publishImmediately)
         } catch (e: Exception) {
             UploadResult.Failure(e.message ?: "Network error uploading to KutPod")
         }

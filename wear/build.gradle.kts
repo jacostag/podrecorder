@@ -22,8 +22,8 @@ android {
         minSdk = 30
         // Wear OS 5 (API 34) blocks Settings key `reduce_motion` for targetSdk > 34 in wear-compose 1.4.0.
         targetSdk = 34
-        versionCode = 4
-        versionName = "1.0.0"
+        versionCode = 5
+        versionName = "1.1.0"
     }
 
     signingConfigs {

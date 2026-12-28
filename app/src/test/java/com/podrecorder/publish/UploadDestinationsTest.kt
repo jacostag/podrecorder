@@ -38,6 +38,7 @@ class UploadDestinationsTest {
         val dest = CastopodDestination(baseUrl, podcastId = "42", username = "alice", password = "secret")
 
         server.enqueue(MockResponse().setResponseCode(201).setBody("""{"id":"99"}"""))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"id":"99"}"""))
         val draftResult = dest.upload(
             EpisodeUploadRequest(audioFile = audio, title = "Ep 1", season = 1, episode = 1),
         )
@@ -50,11 +51,20 @@ class UploadDestinationsTest {
         assertTrue(rawBody.contains("podcast_id"))
         assertTrue(rawBody.contains("42"))
         assertTrue(rawBody.contains("Ep 1"))
+        assertTrue(rawBody.contains("name=\"audio_file\""))
+        assertTrue(rawBody.contains("ep-1"))
+        assertTrue(rawBody.contains("name=\"type\""))
+        assertTrue(rawBody.contains("name=\"created_by\""))
+        assertTrue(rawBody.contains("name=\"updated_by\""))
         assertFalse(dest.supportedFields.isEmpty())
+        val verifyDraftReq = server.takeRequest()
+        assertEquals("GET", verifyDraftReq.method)
+        assertEquals("/api/rest/v1/episodes/99", verifyDraftReq.path)
 
-        // Immediate publish calls /publish after creating the episode.
+        // Immediate publish calls /publish after creating the episode, then verifies via GET.
         server.enqueue(MockResponse().setResponseCode(201).setBody("""{"id":"100"}"""))
         server.enqueue(MockResponse().setResponseCode(200).setBody("{}"))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"id":"100"}"""))
         val pubResult = dest.upload(
             EpisodeUploadRequest(audioFile = audio, title = "Ep 2", publishImmediately = true),
         )
@@ -62,6 +72,18 @@ class UploadDestinationsTest {
         server.takeRequest() // create
         val pubReq = server.takeRequest()
         assertEquals("/api/rest/v1/episodes/100/publish", pubReq.path)
+        val verifyPubReq = server.takeRequest()
+        assertEquals("GET", verifyPubReq.method)
+        assertEquals("/api/rest/v1/episodes/100", verifyPubReq.path)
+
+        // Post-upload verification failure surfaces as UploadResult.Failure.
+        server.enqueue(MockResponse().setResponseCode(201).setBody("""{"id":"101"}"""))
+        server.enqueue(MockResponse().setResponseCode(404))
+        val verifyFail = dest.upload(EpisodeUploadRequest(audioFile = audio, title = "Ep 3"))
+        assertTrue(verifyFail is UploadResult.Failure)
+        assertEquals(404, (verifyFail as UploadResult.Failure).httpCode)
+        server.takeRequest() // create
+        server.takeRequest() // verify GET
     }
 
     @Test
@@ -72,6 +94,7 @@ class UploadDestinationsTest {
         }
         val dest = KutPodDestination(server.url("").toString(), bearerToken = "tok-abc")
 
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"id":"kp-7"}"""))
         server.enqueue(MockResponse().setResponseCode(200).setBody("""{"id":"kp-7"}"""))
         val okResult = dest.upload(
             EpisodeUploadRequest(
@@ -91,6 +114,9 @@ class UploadDestinationsTest {
         assertTrue(bodyText.contains("draft"))
         assertTrue(bodyText.contains("transcript"))
         assertTrue(bodyText.contains("Host"))
+        val verifyReq = server.takeRequest()
+        assertEquals("GET", verifyReq.method)
+        assertEquals("/api/episodes/kp-7", verifyReq.path)
 
         // Failure leaves local files intact.
         server.enqueue(MockResponse().setResponseCode(401))
@@ -99,5 +125,33 @@ class UploadDestinationsTest {
         assertEquals(401, (err as UploadResult.Failure).httpCode)
         assertTrue(audio.exists())
         assertTrue(transcript.exists())
+    }
+
+    @Test
+    fun testConnectionChecksExpectedEndpointsAndAuth() = runTest {
+        val baseUrl = server.url("").toString()
+
+        server.enqueue(MockResponse().setResponseCode(200))
+        val cpWithPodcast = CastopodDestination(baseUrl, podcastId = "42", username = "alice", password = "pw")
+        assertTrue(cpWithPodcast.testConnection() is ConnectionTestResult.Success)
+        val cpReq1 = server.takeRequest()
+        assertEquals("GET", cpReq1.method)
+        assertEquals("/api/rest/v1/podcasts/42", cpReq1.path)
+        assertTrue(cpReq1.getHeader("Authorization")!!.startsWith("Basic "))
+
+        server.enqueue(MockResponse().setResponseCode(401))
+        val cpNoPodcast = CastopodDestination(baseUrl, podcastId = "", username = "alice", password = "bad")
+        val cpFail = cpNoPodcast.testConnection()
+        assertTrue(cpFail is ConnectionTestResult.Failure)
+        assertEquals(401, (cpFail as ConnectionTestResult.Failure).httpCode)
+        assertEquals("/api/rest/v1/episodes", server.takeRequest().path)
+
+        server.enqueue(MockResponse().setResponseCode(200))
+        val kp = KutPodDestination(baseUrl, bearerToken = "tok-xyz")
+        assertTrue(kp.testConnection() is ConnectionTestResult.Success)
+        val kpReq = server.takeRequest()
+        assertEquals("GET", kpReq.method)
+        assertEquals("/api/episodes", kpReq.path)
+        assertEquals("Bearer tok-xyz", kpReq.getHeader("Authorization"))
     }
 }

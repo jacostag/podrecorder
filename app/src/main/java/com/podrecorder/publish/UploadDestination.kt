@@ -1,6 +1,8 @@
 package com.podrecorder.publish
 
 import okhttp3.MediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import okhttp3.RequestBody
 import okio.BufferedSink
 import okio.source
@@ -33,6 +35,11 @@ sealed class UploadResult {
     data class Failure(val message: String, val httpCode: Int? = null) : UploadResult()
 }
 
+sealed class ConnectionTestResult {
+    data class Success(val message: String) : ConnectionTestResult()
+    data class Failure(val message: String, val httpCode: Int? = null) : ConnectionTestResult()
+}
+
 interface UploadDestination {
     val id: String
     val displayName: String
@@ -40,6 +47,31 @@ interface UploadDestination {
     suspend fun upload(request: EpisodeUploadRequest): UploadResult
     suspend fun upload(request: EpisodeUploadRequest, onProgress: ((Int) -> Unit)?): UploadResult =
         upload(request)
+    suspend fun testConnection(): ConnectionTestResult
+}
+
+internal fun executeGetCheck(
+    client: OkHttpClient,
+    url: String,
+    authHeader: String,
+    label: String,
+): ConnectionTestResult {
+    val req = Request.Builder()
+        .url(url)
+        .header("Authorization", authHeader)
+        .get()
+        .build()
+    return try {
+        client.newCall(req).execute().use { resp ->
+            if (resp.isSuccessful) {
+                ConnectionTestResult.Success("Connected (HTTP ${resp.code})")
+            } else {
+                ConnectionTestResult.Failure("$label HTTP ${resp.code}", resp.code)
+            }
+        }
+    } catch (e: Exception) {
+        ConnectionTestResult.Failure(e.message ?: "Network error connecting to $label")
+    }
 }
 
 internal fun countingFileBody(

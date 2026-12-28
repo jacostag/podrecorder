@@ -1,6 +1,14 @@
 package com.podrecorder.publish
 
+import android.Manifest
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
@@ -41,12 +49,42 @@ class UploadWorker(
         val item = db.recordingDao().getById(recordingId)
             ?: return Result.failure(workDataOf(KEY_ERROR to "Recording not found"))
         val settings = SettingsPreferences(applicationContext).settings.first()
-        val server = settings.servers.firstOrNull { it.id == serverId }
-            ?: return Result.failure(workDataOf(KEY_ERROR to "Selected server not found"))
+        val server = settings.servers.firstOrNull { it.id == serverId } ?: run {
+            val msg = "Selected server not found"
+            db.recordingDao().upsert(item.copy(uploadStatus = "FAILED", uploadError = msg))
+            postUploadNotification(recordingId, title.ifBlank { item.stem }, false, msg)
+            return Result.failure(workDataOf(KEY_ERROR to msg))
+        }
 
         val audioPath = if (useProcessed && !item.processedPath.isNullOrBlank()) item.processedPath else item.rawWavPath
-        val audio = File(audioPath)
-        if (!audio.exists()) return Result.failure(workDataOf(KEY_ERROR to "Audio file not found"))
+        val sourceAudio = File(audioPath)
+        if (!sourceAudio.exists()) {
+            val msg = "Audio file not found"
+            db.recordingDao().upsert(item.copy(uploadStatus = "FAILED", uploadError = msg))
+            postUploadNotification(recordingId, title.ifBlank { item.stem }, false, msg)
+            return Result.failure(workDataOf(KEY_ERROR to msg))
+        }
+
+        // Always convert .wav uploads to MP3 using bundled FLAME encoder so servers receive MP3.
+        var tempUploadMp3: File? = null
+        val audio = if (sourceAudio.extension.equals("wav", ignoreCase = true)) {
+            val outMp3 = File(applicationContext.cacheDir, "upload_${item.stem}.mp3")
+            val bitrate = settings.flameBitrateKbps.takeIf {
+                it in com.podrecorder.processing.FlameEncoder.SUPPORTED_BITRATES_KBPS
+            } ?: 96
+            val encoded = com.podrecorder.processing.FlameEncoder.encodeWavToMp3(sourceAudio, outMp3, bitrateKbps = bitrate)
+            if (!encoded || !outMp3.exists()) {
+                outMp3.delete()
+                val msg = "WAV to MP3 conversion failed before upload"
+                db.recordingDao().upsert(item.copy(uploadStatus = "FAILED", uploadError = msg))
+                postUploadNotification(recordingId, title.ifBlank { item.stem }, false, msg)
+                return Result.failure(workDataOf(KEY_ERROR to msg))
+            }
+            tempUploadMp3 = outMp3
+            outMp3
+        } else {
+            sourceAudio
+        }
 
         val credentialStore = CredentialStore(applicationContext)
         val dest: UploadDestination = if (server.serverType == ServerType.CASTOPOD) {
@@ -76,7 +114,12 @@ class UploadWorker(
         )
 
         setProgress(workDataOf(KEY_PROGRESS to 0))
-        return when (val res = dest.upload(req) { pct -> setProgressAsync(workDataOf(KEY_PROGRESS to pct)) }) {
+        val uploadResult = try {
+            dest.upload(req) { pct -> setProgressAsync(workDataOf(KEY_PROGRESS to pct)) }
+        } finally {
+            tempUploadMp3?.delete()
+        }
+        return when (val res = uploadResult) {
             is UploadResult.Success -> {
                 val stateLabel = if (res.published) "PUBLISHED" else "DRAFT"
                 db.recordingDao().upsert(
@@ -84,7 +127,14 @@ class UploadWorker(
                         title = title,
                         description = description,
                         uploadStatus = stateLabel,
+                        uploadError = null,
                     ),
+                )
+                postUploadNotification(
+                    recordingId,
+                    title.ifBlank { item.stem },
+                    true,
+                    "Uploaded to ${server.name} as ${stateLabel.lowercase()}",
                 )
                 Result.success(workDataOf(KEY_STATUS to stateLabel))
             }
@@ -92,13 +142,47 @@ class UploadWorker(
                 if (shouldRetry(res, runAttemptCount)) {
                     Result.retry()
                 } else {
+                    db.recordingDao().upsert(
+                        item.copy(
+                            uploadStatus = "FAILED",
+                            uploadError = res.message,
+                        ),
+                    )
+                    postUploadNotification(
+                        recordingId,
+                        title.ifBlank { item.stem },
+                        false,
+                        res.message,
+                    )
                     Result.failure(workDataOf(KEY_ERROR to res.message))
                 }
             }
         }
     }
 
+    private fun postUploadNotification(recordingId: Long, episodeTitle: String, success: Boolean, detail: String) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(applicationContext, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        val nm = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        nm.createNotificationChannel(
+            NotificationChannel(CHANNEL_ID, "Episode uploads", NotificationManager.IMPORTANCE_DEFAULT),
+        )
+        val notification = NotificationCompat.Builder(applicationContext, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.stat_sys_upload_done)
+            .setContentTitle(if (success) "Upload complete: $episodeTitle" else "Upload failed: $episodeTitle")
+            .setContentText(detail)
+            .setAutoCancel(true)
+            .build()
+        NotificationManagerCompat.from(applicationContext).notify(NOTIFICATION_BASE_ID + recordingId.toInt(), notification)
+    }
+
     companion object {
+        private const val CHANNEL_ID = "upload_results"
+        private const val NOTIFICATION_BASE_ID = 4100
         const val KEY_RECORDING_ID = "recording_id"
         const val KEY_SERVER_ID = "server_id"
         const val KEY_TITLE = "title"

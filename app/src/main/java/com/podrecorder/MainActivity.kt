@@ -885,6 +885,35 @@ class MainActivity : ComponentActivity() {
                                             settingsPrefs.update { it.copy(defaultServerId = serverId) }
                                         }
                                     },
+                                    onLoadServerCredentials = { server ->
+                                        if (server.serverType == ServerType.CASTOPOD) {
+                                            com.podrecorder.ui.ServerCredentialsInput(
+                                                username = credentialStore.getSecret(CredentialStore.serverUserKey(server.id)).orEmpty(),
+                                                password = credentialStore.getSecret(CredentialStore.serverPassKey(server.id)).orEmpty(),
+                                            )
+                                        } else {
+                                            com.podrecorder.ui.ServerCredentialsInput(
+                                                bearerToken = credentialStore.getSecret(CredentialStore.serverTokenKey(server.id)).orEmpty(),
+                                            )
+                                        }
+                                    },
+                                    onTestServer = { server, creds ->
+                                        val dest: com.podrecorder.publish.UploadDestination =
+                                            if (server.serverType == ServerType.CASTOPOD) {
+                                                com.podrecorder.publish.CastopodDestination(
+                                                    baseUrl = server.baseUrl,
+                                                    podcastId = server.podcastId,
+                                                    username = creds.username,
+                                                    password = creds.password,
+                                                )
+                                            } else {
+                                                com.podrecorder.publish.KutPodDestination(
+                                                    baseUrl = server.baseUrl,
+                                                    bearerToken = creds.bearerToken,
+                                                )
+                                            }
+                                        dest.testConnection()
+                                    },
                                     onDownloadDenoiserModel = { url ->
                                         scope.launch {
                                             denoiserStatus = "Downloading DeepFilterNet3..."

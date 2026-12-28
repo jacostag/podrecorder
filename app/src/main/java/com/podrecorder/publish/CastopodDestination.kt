@@ -29,6 +29,13 @@ class CastopodDestination(
     override val displayName: String = "Castopod"
     override val supportedFields: Set<PodcastField> = SUPPORTED_FIELDS
 
+    override suspend fun testConnection(): ConnectionTestResult = withContext(Dispatchers.IO) {
+        val root = normalizeBaseUrl(baseUrl)
+        if (root.isBlank()) return@withContext ConnectionTestResult.Failure("Castopod URL is not configured")
+        val path = if (podcastId.isNotBlank()) "/api/rest/v1/podcasts/$podcastId" else "/api/rest/v1/episodes"
+        executeGetCheck(client, "$root$path", Credentials.basic(username, password), "Castopod")
+    }
+
     override suspend fun upload(request: EpisodeUploadRequest): UploadResult = upload(request, null)
 
     override suspend fun upload(
@@ -44,11 +51,16 @@ class CastopodDestination(
         val body = MultipartBody.Builder().setType(MultipartBody.FORM).apply {
             addFormDataPart("podcast_id", podcastId)
             addFormDataPart("title", request.title)
-            if (request.description.isNotBlank()) addFormDataPart("description", request.description)
+            addFormDataPart("slug", slugify(request.title))
+            addFormDataPart("type", "full")
+            addFormDataPart("created_by", "1")
+            addFormDataPart("updated_by", "1")
+            // Castopod returns HTTP 500 if `description` is omitted completely.
+            addFormDataPart("description", request.description.ifBlank { request.title })
             request.season?.let { addFormDataPart("season", it.toString()) }
             request.episode?.let { addFormDataPart("episode", it.toString()) }
             addFormDataPart(
-                "audio",
+                "audio_file",
                 request.audioFile.name,
                 countingFileBody(request.audioFile, guessAudioMime(request.audioFile).toMediaType(), onProgress),
             )
@@ -66,13 +78,16 @@ class CastopodDestination(
         try {
             val remoteId: String?
             client.newCall(createReq).execute().use { resp ->
+                val respBody = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) {
-                    return@withContext UploadResult.Failure("Castopod HTTP ${resp.code}", resp.code)
+                    val detail = extractErrorDetail(respBody)
+                    val msg = if (detail != null) "Castopod HTTP ${resp.code}: $detail" else "Castopod HTTP ${resp.code}"
+                    return@withContext UploadResult.Failure(msg, resp.code)
                 }
-                remoteId = extractEpisodeId(resp.body?.string().orEmpty())
+                remoteId = extractEpisodeId(respBody)
             }
 
-            if (request.publishImmediately && !remoteId.isNullOrBlank()) {
+            val published = if (request.publishImmediately && !remoteId.isNullOrBlank()) {
                 val publishReq = Request.Builder()
                     .url("$root/api/rest/v1/episodes/$remoteId/publish")
                     .header("Authorization", authHeader)
@@ -86,10 +101,22 @@ class CastopodDestination(
                         )
                     }
                 }
-                return@withContext UploadResult.Success(remoteId, published = true)
+                true
+            } else {
+                false
             }
 
-            UploadResult.Success(remoteId, published = false)
+            if (!remoteId.isNullOrBlank()) {
+                val verify = executeGetCheck(client, "$root/api/rest/v1/episodes/$remoteId", authHeader, "Castopod")
+                if (verify is ConnectionTestResult.Failure) {
+                    return@withContext UploadResult.Failure(
+                        "Upload sent, but verification failed (${verify.message})",
+                        verify.httpCode,
+                    )
+                }
+            }
+
+            UploadResult.Success(remoteId, published = published)
         } catch (e: Exception) {
             UploadResult.Failure(e.message ?: "Network error uploading to Castopod")
         }
@@ -99,6 +126,30 @@ class CastopodDestination(
         val obj = Json.parseToJsonElement(jsonText) as? JsonObject ?: return null
         obj["id"]?.jsonPrimitive?.content
     }.getOrNull()
+
+    private fun extractErrorDetail(jsonText: String): String? = runCatching {
+        val obj = Json.parseToJsonElement(jsonText) as? JsonObject ?: return null
+        val msgs = obj["messages"]
+        when (msgs) {
+            is kotlinx.serialization.json.JsonArray ->
+                msgs.mapNotNull { runCatching { it.jsonPrimitive.content }.getOrNull() }
+                    .joinToString("; ")
+                    .ifBlank { null }
+            is kotlinx.serialization.json.JsonObject ->
+                msgs.values.mapNotNull { runCatching { it.jsonPrimitive.content }.getOrNull() }
+                    .joinToString("; ")
+                    .ifBlank { null }
+            else -> obj["message"]?.jsonPrimitive?.content?.ifBlank { null }
+        }
+    }.getOrNull()
+
+    private fun slugify(title: String): String =
+        java.text.Normalizer.normalize(title, java.text.Normalizer.Form.NFD)
+            .replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "")
+            .lowercase(java.util.Locale.US)
+            .replace(Regex("[^a-z0-9]+"), "-")
+            .trim('-')
+            .ifBlank { "episode-${System.currentTimeMillis() / 1000}" }
 
     companion object {
         const val ID = "castopod"

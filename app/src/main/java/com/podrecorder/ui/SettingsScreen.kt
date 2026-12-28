@@ -1,5 +1,6 @@
 package com.podrecorder.ui
 
+import android.view.View
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
@@ -38,19 +40,26 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.podrecorder.BuildConfig
 import com.podrecorder.capture.MicOption
@@ -60,8 +69,10 @@ import com.podrecorder.data.ServerConfig
 import com.podrecorder.data.ServerType
 import com.podrecorder.data.TranscriptFormatMode
 import com.podrecorder.data.VuMeterMode
+import com.podrecorder.publish.ConnectionTestResult
 import com.podrecorder.transcription.WhisperModelPreset
 import com.podrecorder.ui.theme.GoszColors
+import kotlinx.coroutines.launch
 
 data class ServerCredentialsInput(
     val username: String = "",
@@ -100,9 +111,15 @@ fun SettingsScreen(
     storageUsage: com.podrecorder.data.AppStorage.StorageUsage = com.podrecorder.data.AppStorage.StorageUsage(),
     onCleanupRawWavs: () -> Unit = {},
     onPrepareGeminiNano: () -> Unit = {},
+    onLoadServerCredentials: (ServerConfig) -> ServerCredentialsInput = { ServerCredentialsInput() },
+    onTestServer: suspend (ServerConfig, ServerCredentialsInput) -> ConnectionTestResult = { _, _ ->
+        ConnectionTestResult.Failure("Server testing not available")
+    },
 ) {
     var editingServer by remember { mutableStateOf<ServerConfig?>(null) }
     var showServerDialog by remember { mutableStateOf(false) }
+    val serverTestStates = remember { mutableStateMapOf<String, ServerTestUiState>() }
+    val scope = rememberCoroutineScope()
     var showCleanupConfirm by remember { mutableStateOf(false) }
     var denoiserUrl by remember {
         mutableStateOf(com.podrecorder.processing.DeepFilterNet3ModelManager.OFFICIAL_ONNX_URL)
@@ -667,6 +684,20 @@ fun SettingsScreen(
                                 }
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                val testState = serverTestStates[server.id]
+                                TextButton(
+                                    enabled = testState?.testing != true,
+                                    onClick = {
+                                        serverTestStates[server.id] = ServerTestUiState(testing = true, message = "Testing…")
+                                        scope.launch {
+                                            val result = onTestServer(server, onLoadServerCredentials(server))
+                                            serverTestStates[server.id] = when (result) {
+                                                is ConnectionTestResult.Success -> ServerTestUiState(ok = true, message = result.message)
+                                                is ConnectionTestResult.Failure -> ServerTestUiState(ok = false, message = result.message)
+                                            }
+                                        }
+                                    },
+                                ) { Text(if (testState?.testing == true) "Testing…" else "Test", color = GoszColors.AcidLime) }
                                 TextButton(
                                     onClick = {
                                         editingServer = server
@@ -677,6 +708,17 @@ fun SettingsScreen(
                                     Text("Delete", color = GoszColors.OnAirCrimson)
                                 }
                             }
+                            serverTestStates[server.id]?.let { state ->
+                                Text(
+                                    text = state.message,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = when {
+                                        state.testing -> GoszColors.CoolAsh
+                                        state.ok -> GoszColors.AcidLime
+                                        else -> GoszColors.OnAirCrimson
+                                    },
+                                )
+                            }
                         }
                     }
                 }
@@ -684,11 +726,17 @@ fun SettingsScreen(
         }
 
         if (showServerDialog) {
+            val initialCreds = remember(editingServer) {
+                editingServer?.let(onLoadServerCredentials) ?: ServerCredentialsInput()
+            }
             ServerEditorDialog(
                 initial = editingServer,
+                initialCredentials = initialCreds,
                 onDismiss = { showServerDialog = false },
+                onTest = onTestServer,
                 onSave = { config, creds ->
                     onSaveServer(config, creds)
+                    serverTestStates.remove(config.id)
                     showServerDialog = false
                 },
             )
@@ -733,24 +781,98 @@ fun SettingsScreen(
     }
 }
 
+private data class ServerTestUiState(
+    val testing: Boolean = false,
+    val ok: Boolean = false,
+    val message: String = "",
+)
+
 @Composable
 private fun ServerEditorDialog(
     initial: ServerConfig?,
+    initialCredentials: ServerCredentialsInput,
     onDismiss: () -> Unit,
+    onTest: suspend (ServerConfig, ServerCredentialsInput) -> ConnectionTestResult,
     onSave: (ServerConfig, ServerCredentialsInput) -> Unit,
 ) {
     var name by remember(initial) { mutableStateOf(initial?.name.orEmpty()) }
     var type by remember(initial) { mutableStateOf(initial?.serverType ?: ServerType.CASTOPOD) }
     var baseUrl by remember(initial) { mutableStateOf(initial?.baseUrl.orEmpty()) }
     var podcastId by remember(initial) { mutableStateOf(initial?.podcastId.orEmpty()) }
-    var username by remember(initial) { mutableStateOf("") }
-    var password by remember(initial) { mutableStateOf("") }
-    var bearerToken by remember(initial) { mutableStateOf("") }
+    var username by remember(initial, initialCredentials) { mutableStateOf(initialCredentials.username) }
+    var password by remember(initial, initialCredentials) { mutableStateOf(initialCredentials.password) }
+    var bearerToken by remember(initial, initialCredentials) { mutableStateOf(initialCredentials.bearerToken) }
+    var showPassword by remember { mutableStateOf(false) }
+    var showToken by remember { mutableStateOf(false) }
+    var showServerHelp by remember { mutableStateOf(false) }
+    var testState by remember { mutableStateOf<ServerTestUiState?>(null) }
+    val scope = rememberCoroutineScope()
+
+    val noAutocompleteText = KeyboardOptions(
+        capitalization = KeyboardCapitalization.None,
+        autoCorrectEnabled = false,
+        keyboardType = KeyboardType.Text,
+    )
+    val noAutocompleteUri = KeyboardOptions(
+        capitalization = KeyboardCapitalization.None,
+        autoCorrectEnabled = false,
+        keyboardType = KeyboardType.Uri,
+    )
+    val noAutocompletePassword = KeyboardOptions(
+        capitalization = KeyboardCapitalization.None,
+        autoCorrectEnabled = false,
+        keyboardType = KeyboardType.Password,
+    )
+
+    fun buildConfig(): ServerConfig = ServerConfig(
+        id = initial?.id ?: java.util.UUID.randomUUID().toString(),
+        name = name.trim(),
+        type = type.storageValue,
+        baseUrl = baseUrl.trim(),
+        podcastId = podcastId.trim(),
+    )
+
+    fun buildCredentials(): ServerCredentialsInput = ServerCredentialsInput(
+        username = username.trim(),
+        password = password,
+        bearerToken = bearerToken.trim(),
+    )
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (initial == null) "Add Server" else "Edit Server") },
+        title = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(if (initial == null) "Add Server" else "Edit Server")
+                Surface(
+                    shape = CircleShape,
+                    color = Color.Transparent,
+                    border = BorderStroke(1.dp, GoszColors.CoolAsh.copy(alpha = 0.7f)),
+                    modifier = Modifier
+                        .size(20.dp)
+                        .clickable { showServerHelp = true }
+                        .semantics { contentDescription = "Info about ${type.label} server settings" },
+                ) {
+                    androidx.compose.foundation.layout.Box(contentAlignment = Alignment.Center) {
+                        Text(
+                            text = "?",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = GoszColors.CoolAsh,
+                        )
+                    }
+                }
+            }
+        },
         text = {
+            // Disable Android Autofill across all server fields in this dialog window.
+            val view = LocalView.current
+            DisposableEffect(view) {
+                val previous = view.importantForAutofill
+                view.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+                onDispose { view.importantForAutofill = previous }
+            }
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -768,6 +890,7 @@ private fun ServerEditorDialog(
                     value = name,
                     onValueChange = { name = it },
                     label = { Text("Display Name") },
+                    keyboardOptions = noAutocompleteText,
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -775,6 +898,7 @@ private fun ServerEditorDialog(
                     value = baseUrl,
                     onValueChange = { baseUrl = it },
                     label = { Text("Server URL") },
+                    keyboardOptions = noAutocompleteUri,
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -783,21 +907,31 @@ private fun ServerEditorDialog(
                         value = podcastId,
                         onValueChange = { podcastId = it },
                         label = { Text("Podcast ID") },
+                        keyboardOptions = noAutocompleteText,
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
                     OutlinedTextField(
                         value = username,
                         onValueChange = { username = it },
-                        label = { Text(if (initial != null) "Username (blank = keep)" else "Basic Auth Username") },
+                        label = { Text("Basic Auth Username") },
+                        keyboardOptions = noAutocompleteText,
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
                     OutlinedTextField(
                         value = password,
                         onValueChange = { password = it },
-                        label = { Text(if (initial != null) "Password (blank = keep)" else "Basic Auth Password") },
-                        visualTransformation = PasswordVisualTransformation(),
+                        label = { Text("Basic Auth Password") },
+                        visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            SecretVisibilityToggle(
+                                visible = showPassword,
+                                label = "password",
+                                onToggle = { showPassword = !showPassword },
+                            )
+                        },
+                        keyboardOptions = noAutocompletePassword,
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -805,10 +939,48 @@ private fun ServerEditorDialog(
                     OutlinedTextField(
                         value = bearerToken,
                         onValueChange = { bearerToken = it },
-                        label = { Text(if (initial != null) "Bearer Token (blank = keep)" else "Bearer Token") },
-                        visualTransformation = PasswordVisualTransformation(),
+                        label = { Text("Bearer Token") },
+                        visualTransformation = if (showToken) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            SecretVisibilityToggle(
+                                visible = showToken,
+                                label = "bearer token",
+                                onToggle = { showToken = !showToken },
+                            )
+                        },
+                        keyboardOptions = noAutocompletePassword,
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    OutlinedButton(
+                        enabled = baseUrl.isNotBlank() && testState?.testing != true,
+                        onClick = {
+                            testState = ServerTestUiState(testing = true, message = "Testing…")
+                            scope.launch {
+                                val result = onTest(buildConfig(), buildCredentials())
+                                testState = when (result) {
+                                    is ConnectionTestResult.Success -> ServerTestUiState(ok = true, message = result.message)
+                                    is ConnectionTestResult.Failure -> ServerTestUiState(ok = false, message = result.message)
+                                }
+                            }
+                        },
+                    ) { Text(if (testState?.testing == true) "Testing…" else "Test Connection") }
+                }
+                testState?.let { state ->
+                    Text(
+                        text = state.message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = when {
+                            state.testing -> GoszColors.CoolAsh
+                            state.ok -> GoszColors.AcidLime
+                            else -> GoszColors.OnAirCrimson
+                        },
                     )
                 }
             }
@@ -816,29 +988,82 @@ private fun ServerEditorDialog(
         confirmButton = {
             TextButton(
                 enabled = name.isNotBlank() && baseUrl.isNotBlank(),
-                onClick = {
-                    val config = ServerConfig(
-                        id = initial?.id ?: java.util.UUID.randomUUID().toString(),
-                        name = name.trim(),
-                        type = type.storageValue,
-                        baseUrl = baseUrl.trim(),
-                        podcastId = podcastId.trim(),
-                    )
-                    onSave(
-                        config,
-                        ServerCredentialsInput(
-                            username = username.trim(),
-                            password = password,
-                            bearerToken = bearerToken.trim(),
-                        ),
-                    )
-                },
+                onClick = { onSave(buildConfig(), buildCredentials()) },
             ) { Text("Save") }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("Cancel") }
         },
     )
+
+    if (showServerHelp) {
+        val helpBody = if (type == ServerType.CASTOPOD) {
+            """
+            • Server URL: https://example.com
+              (Root address only — do not add /api/...)
+            • Podcast ID: 1
+              (Numeric ID of your show)
+            • Basic Auth Username: your restapi_basicAuthUsername
+            • Basic Auth Password: your restapi_basicAuthPassword
+
+            Docker tip: set restapi_enabled=true and restapi_basicAuth=true (with underscores, not dots).
+
+            Endpoint used: /api/rest/v1/episodes (draft by default).
+            """.trimIndent()
+        } else {
+            """
+            • Server URL: https://example.com
+              (Root address only — do not add /api/...)
+            • Bearer Token: your KutPod API bearer token
+
+            Endpoint used: /api/episodes (draft by default, supports title, description, cover, and transcript).
+            """.trimIndent()
+        }
+        AlertDialog(
+            onDismissRequest = { showServerHelp = false },
+            title = { Text("${type.label} Setup") },
+            text = { Text(helpBody, style = MaterialTheme.typography.bodySmall) },
+            confirmButton = {
+                TextButton(onClick = { showServerHelp = false }) { Text("OK") }
+            },
+        )
+    }
+}
+
+@Composable
+private fun SecretVisibilityToggle(
+    visible: Boolean,
+    label: String,
+    onToggle: () -> Unit,
+) {
+    IconButton(onClick = onToggle) {
+        Canvas(
+            modifier = Modifier
+                .size(20.dp)
+                .semantics { contentDescription = if (visible) "Hide $label" else "Show $label" },
+        ) {
+            val w = size.width
+            val h = size.height
+            val tint = GoszColors.CoolAsh
+            val stroke = androidx.compose.ui.graphics.drawscope.Stroke(width = w * 0.1f, cap = StrokeCap.Round)
+            drawOval(
+                color = tint,
+                topLeft = Offset(w * 0.08f, h * 0.24f),
+                size = androidx.compose.ui.geometry.Size(w * 0.84f, h * 0.52f),
+                style = stroke,
+            )
+            drawCircle(color = tint, radius = w * 0.13f, center = Offset(w * 0.5f, h * 0.5f))
+            if (!visible) {
+                drawLine(
+                    color = tint,
+                    start = Offset(w * 0.14f, h * 0.86f),
+                    end = Offset(w * 0.86f, h * 0.14f),
+                    strokeWidth = w * 0.1f,
+                    cap = StrokeCap.Round,
+                )
+            }
+        }
+    }
 }
 
 @Composable

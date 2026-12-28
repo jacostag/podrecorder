@@ -510,6 +510,7 @@ fun LibraryScreen(
                             val uploadTag = when (item.uploadStatus.uppercase()) {
                                 "DRAFT" -> "Draft" to GoszColors.CoolAsh
                                 "PUBLISHED", "UPLOADED" -> "Published" to GoszColors.HeritageBlue
+                                "FAILED" -> "Upload failed" to GoszColors.OnAirCrimson
                                 else -> null
                             }
                             val hasTags = sourceTag != null || hasProcessed || item.transcriptPath != null || uploadTag != null
@@ -530,6 +531,25 @@ fun LibraryScreen(
                                     }
                                     uploadTag?.let { (label, color) ->
                                         StatusTag(label, color)
+                                    }
+                                }
+                            }
+                            if (item.uploadStatus.equals("FAILED", ignoreCase = true)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 4.dp),
+                                ) {
+                                    Text(
+                                        text = item.uploadError ?: "Upload failed",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = GoszColors.OnAirCrimson,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    TextButton(onClick = { pendingUpload = item }) {
+                                        Text("Retry", color = GoszColors.HeritageBlue)
                                     }
                                 }
                             }
@@ -958,6 +978,10 @@ fun LibraryScreen(
             onAttachCover = { onAttachCover(liveTarget) },
             onClearCover = { onClearCover(liveTarget) },
             onGenerateAiDrafts = { cb -> onGenerateAiDrafts(liveTarget, cb) },
+            onEnhanceNow = {
+                pendingUpload = null
+                onProcess(liveTarget)
+            },
             onDismiss = { pendingUpload = null },
             onSubmit = { form ->
                 onUpload(liveTarget, form)
@@ -978,6 +1002,7 @@ fun UploadDialog(
     onAttachCover: () -> Unit = {},
     onClearCover: () -> Unit = {},
     onGenerateAiDrafts: ((String?) -> Unit) -> Unit = { cb -> cb("Unavailable") },
+    onEnhanceNow: () -> Unit = {},
     onDismiss: () -> Unit,
     onSubmit: (UploadFormInput) -> Unit,
 ) {
@@ -989,6 +1014,7 @@ fun UploadDialog(
     val selectedServer = servers.firstOrNull { it.id == selectedServerId }
 
     val hasProcessed = !recording.processedPath.isNullOrBlank()
+    val processedIsMp3 = recording.processedPath?.endsWith(".mp3", ignoreCase = true) == true
     var useProcessed by remember(recording.id, hasProcessed) { mutableStateOf(hasProcessed) }
     var saveAsDraft by remember { mutableStateOf(false) } // Default: publish now
     var title by remember {
@@ -1081,6 +1107,30 @@ fun UploadDialog(
                             uncheckedBorderColor = GoszColors.CoolAsh.copy(alpha = 0.7f),
                         ),
                     )
+                }
+
+                if (!hasProcessed || !useProcessed || !processedIsMp3) {
+                    val warningText = when {
+                        !hasProcessed -> "Not enhanced in MP3 yet. Enhance first for best upload quality (raw WAV will be converted to MP3 on upload)."
+                        !useProcessed -> "Raw audio selected. Enhanced MP3 is recommended (raw WAV will be converted to MP3 on upload)."
+                        else -> "Enhanced file is not MP3 (${recording.processedPath?.substringAfterLast('.')?.uppercase()}). It will be converted to MP3 on upload."
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = warningText,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = GoszColors.OnAirCrimson,
+                        )
+                        if (!hasProcessed) {
+                            OutlinedButton(onClick = onEnhanceNow) {
+                                Text("Enhance now")
+                            }
+                        } else if (!useProcessed) {
+                            OutlinedButton(onClick = { useProcessed = true }) {
+                                Text("Use Enhanced")
+                            }
+                        }
+                    }
                 }
 
                 Row(
