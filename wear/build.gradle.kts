@@ -22,8 +22,8 @@ android {
         minSdk = 30
         // Wear OS 5 (API 34) blocks Settings key `reduce_motion` for targetSdk > 34 in wear-compose 1.4.0.
         targetSdk = 34
-        versionCode = 5
-        versionName = "1.1.0"
+        versionCode = providers.gradleProperty("APP_VERSION_CODE").get().toInt()
+        versionName = providers.gradleProperty("APP_VERSION_NAME").get()
     }
 
     signingConfigs {
@@ -81,8 +81,9 @@ dependencies {
 }
 
 tasks.matching { it.name == "assembleRelease" }.configureEach {
+    val releaseApkDir = layout.buildDirectory.dir("outputs/apk/release")
     doLast {
-        val releaseDir = layout.buildDirectory.dir("outputs/apk/release").get().asFile
+        val releaseDir = releaseApkDir.get().asFile
         val src = releaseDir.resolve("wear-release.apk")
         val dst = releaseDir.resolve("podrecorder-wear.apk")
         if (src.exists()) {

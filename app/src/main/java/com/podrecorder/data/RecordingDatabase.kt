@@ -58,7 +58,7 @@ interface RecordingDao {
     suspend fun delete(recording: RecordingEntity)
 }
 
-@Database(entities = [RecordingEntity::class], version = 7, exportSchema = false)
+@Database(entities = [RecordingEntity::class], version = 7, exportSchema = true)
 abstract class RecordingDatabase : RoomDatabase() {
     abstract fun recordingDao(): RecordingDao
 

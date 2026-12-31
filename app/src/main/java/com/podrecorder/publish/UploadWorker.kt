@@ -69,9 +69,7 @@ class UploadWorker(
         var tempUploadMp3: File? = null
         val audio = if (sourceAudio.extension.equals("wav", ignoreCase = true)) {
             val outMp3 = File(applicationContext.cacheDir, "upload_${item.stem}.mp3")
-            val bitrate = settings.flameBitrateKbps.takeIf {
-                it in com.podrecorder.processing.FlameEncoder.SUPPORTED_BITRATES_KBPS
-            } ?: 96
+            val bitrate = resolveUploadBitrateKbps(settings.flameBitrateKbps)
             val encoded = com.podrecorder.processing.FlameEncoder.encodeWavToMp3(sourceAudio, outMp3, bitrateKbps = bitrate)
             if (!encoded || !outMp3.exists()) {
                 outMp3.delete()
@@ -121,33 +119,21 @@ class UploadWorker(
         }
         return when (val res = uploadResult) {
             is UploadResult.Success -> {
-                val stateLabel = if (res.published) "PUBLISHED" else "DRAFT"
-                db.recordingDao().upsert(
-                    item.copy(
-                        title = title,
-                        description = description,
-                        uploadStatus = stateLabel,
-                        uploadError = null,
-                    ),
-                )
+                val updated = applyUploadOutcome(item, title, description, res)
+                db.recordingDao().upsert(updated)
                 postUploadNotification(
                     recordingId,
                     title.ifBlank { item.stem },
                     true,
-                    "Uploaded to ${server.name} as ${stateLabel.lowercase()}",
+                    "Uploaded to ${server.name} as ${updated.uploadStatus.lowercase()}",
                 )
-                Result.success(workDataOf(KEY_STATUS to stateLabel))
+                Result.success(workDataOf(KEY_STATUS to updated.uploadStatus))
             }
             is UploadResult.Failure -> {
                 if (shouldRetry(res, runAttemptCount)) {
                     Result.retry()
                 } else {
-                    db.recordingDao().upsert(
-                        item.copy(
-                            uploadStatus = "FAILED",
-                            uploadError = res.message,
-                        ),
-                    )
+                    db.recordingDao().upsert(applyUploadOutcome(item, title, description, res))
                     postUploadNotification(
                         recordingId,
                         title.ifBlank { item.stem },
@@ -198,6 +184,27 @@ class UploadWorker(
             if (attemptCount >= MAX_RETRIES) return false
             val code = failure.httpCode
             return code == null || code >= 500 || code == 429
+        }
+
+        internal fun resolveUploadBitrateKbps(configured: Int): Int =
+            configured.takeIf { it in com.podrecorder.processing.FlameEncoder.SUPPORTED_BITRATES_KBPS } ?: 96
+
+        internal fun applyUploadOutcome(
+            item: com.podrecorder.data.RecordingEntity,
+            title: String,
+            description: String,
+            result: UploadResult,
+        ): com.podrecorder.data.RecordingEntity = when (result) {
+            is UploadResult.Success -> item.copy(
+                title = title,
+                description = description,
+                uploadStatus = if (result.published) "PUBLISHED" else "DRAFT",
+                uploadError = null,
+            )
+            is UploadResult.Failure -> item.copy(
+                uploadStatus = "FAILED",
+                uploadError = result.message,
+            )
         }
 
         fun buildRequest(
