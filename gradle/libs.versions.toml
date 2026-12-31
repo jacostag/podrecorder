@@ -21,7 +21,7 @@ androidxTestRunner = "1.6.2"
 playServicesWearable = "19.0.0"
 wearCompose = "1.4.0"
 wearOngoing = "1.0.0"
-wearTiles = "1.4.0"
+wearTiles = "1.6.2"
 wearProtolayout = "1.2.0"
 
 [libraries]
