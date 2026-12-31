@@ -1,0 +1,108 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint-workflows:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Lint GitHub Actions workflows and scripts
+        shell: bash
+        run: |
+          set -euo pipefail
+          GOBIN="$HOME/.local/bin" go install github.com/rhysd/actionlint/cmd/actionlint@latest
+          "$HOME/.local/bin/actionlint"
+          shellcheck .github/scripts/*.sh
+
+  native-dsp-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Compile and run C++ DSP host tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          gcc -O2 -c app/src/main/cpp/third_party/libebur128/ebur128/ebur128.c \
+            -Iapp/src/main/cpp/third_party/libebur128/ebur128 \
+            -Iapp/src/main/cpp/third_party/libebur128/ebur128/queue \
+            -o /tmp/ebur128.o
+          gcc -O2 -c app/src/main/cpp/third_party/libebur128/ebur128/ebur128/once.pthread.c \
+            -Iapp/src/main/cpp/third_party/libebur128/ebur128 \
+            -o /tmp/ebur128_once.o
+          g++ -O2 -std=c++17 app/src/main/cpp/dsp_core_host_test.cpp /tmp/ebur128.o /tmp/ebur128_once.o \
+            -Iapp/src/main/cpp \
+            -Iapp/src/main/cpp/third_party/libebur128/ebur128 \
+            -lm -pthread \
+            -o /tmp/dsp_core_host_test
+          /tmp/dsp_core_host_test
+
+  android-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          packages: "platform-tools platforms;android-36 build-tools;36.0.0"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Cache sherpa-onnx AAR
+        id: cache-sherpa
+        uses: actions/cache@v6
+        with:
+          path: app/libs/sherpa-onnx-static-link-onnxruntime-2.0.4.aar
+          key: sherpa-onnx-static-link-ort-2.0.4
+
+      - name: Download sherpa-onnx AAR
+        if: steps.cache-sherpa.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p app/libs
+          curl -fL --retry 3 \
+            -o app/libs/sherpa-onnx-static-link-onnxruntime-2.0.4.aar \
+            "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-static-link-onnxruntime-2.0.4.aar"
+
+      - name: Run unit tests and verify androidTest compilation
+        shell: bash
+        run: |
+          set -euo pipefail
+          chmod +x gradlew
+          ./gradlew :app:testDebugUnitTest :wear:testDebugUnitTest :app:compileDebugAndroidTestKotlin --no-daemon --console=plain
+
+      - name: Upload JUnit test reports on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: junit-test-results
+          path: "**/build/test-results/**/*.xml"
+          if-no-files-found: ignore

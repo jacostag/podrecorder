@@ -23,8 +23,8 @@ android {
         applicationId = "com.podrecorder"
         minSdk = 26
         targetSdk = 35
-        versionCode = 5
-        versionName = "1.1.0"
+        versionCode = providers.gradleProperty("APP_VERSION_CODE").get().toInt()
+        versionName = providers.gradleProperty("APP_VERSION_NAME").get()
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -94,6 +94,10 @@ android {
     }
 }
 
+ksp {
+    arg("room.schemaLocation", "$projectDir/schemas")
+}
+
 dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
@@ -134,8 +138,9 @@ dependencies {
 }
 
 tasks.matching { it.name == "assembleRelease" }.configureEach {
+    val releaseApkDir = layout.buildDirectory.dir("outputs/apk/release")
     doLast {
-        val releaseDir = layout.buildDirectory.dir("outputs/apk/release").get().asFile
+        val releaseDir = releaseApkDir.get().asFile
         val src = releaseDir.resolve("app-release.apk")
         val dst = releaseDir.resolve("podrecorder.apk")
         if (src.exists()) {

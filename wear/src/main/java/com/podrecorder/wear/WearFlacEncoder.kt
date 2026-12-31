@@ -47,6 +47,7 @@ object WearFlacEncoder {
                 var maxBlock = 0
                 var minFrame = Int.MAX_VALUE
                 var maxFrame = 0
+                var cancelled = false
 
                 BufferedOutputStream(FileOutputStream(outFlac), 32 * 1024).use { bos ->
                     val writer = BitWriter(bos)
@@ -62,7 +63,10 @@ object WearFlacEncoder {
                     var frameNumber = 0L
 
                     while (processed < totalSamples) {
-                        if (isCancelled()) return false
+                        if (isCancelled()) {
+                            cancelled = true
+                            break
+                        }
                         val toReadSamples = minOf(BLOCK_SIZE.toLong(), totalSamples - processed).toInt()
                         val toReadBytes = toReadSamples * bytesPerSample
                         raf.readFully(rawChunk, 0, toReadBytes)
@@ -99,6 +103,10 @@ object WearFlacEncoder {
                         onProgress((processed.toFloat() / totalSamples.toFloat()).coerceIn(0f, 1f))
                     }
                     writer.flush()
+                }
+                if (cancelled) {
+                    outFlac.delete()
+                    return false
                 }
 
                 // Patch STREAMINFO (offset 8..41)

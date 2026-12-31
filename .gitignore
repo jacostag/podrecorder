@@ -1,7 +1,5 @@
-# Local machine MCP configuration (contains explicit local binary paths)
-.agents/mcp_config.json
-.agents/context-mode.json
-.agents/*.local.*
+# Local machine agent & MCP configuration
+.agents/
 
 # Graphify local AST output
 graphify-out/
@@ -13,9 +11,7 @@ app/libs/*.aar
 # Android / Gradle
 .gradle/
 build/
-app/build/
 .cxx/
-app/.cxx/
 local.properties
 *.apk
 *.aab
