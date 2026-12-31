@@ -20,7 +20,7 @@ androidxTestExtJunit = "1.2.1"
 androidxTestRunner = "1.6.2"
 playServicesWearable = "19.0.0"
 wearCompose = "1.4.0"
-wearOngoing = "1.0.0"
+wearOngoing = "1.1.1"
 wearTiles = "1.4.0"
 wearProtolayout = "1.2.0"
 
